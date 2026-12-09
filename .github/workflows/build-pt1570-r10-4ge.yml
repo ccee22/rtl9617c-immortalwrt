@@ -1,41 +1,44 @@
 # =============================================================================
-# PT1570-R10 4GE (Youhua / RTL9617C Taurus) 固件构建工作流
+# PT1570-R10 4GE (Youhua / RTL9617C Taurus) 固件构建
 #
-# 目标设备 : youhua_pt1570_r10_4ge
-#            DTS = target/linux/rtl9617c/dts/rtl9617c-pt1570-r10-4ge.dts
-#            target = rtl9617c/generic
-# 产物目录 : bin/targets/rtl9617c/generic/
-#   - *-squashfs-sysupgrade.itb  生产固件
-#   - *-initramfs-recovery.itb   恢复固件
+#   设备    : youhua_pt1570_r10_4ge   (target = rtl9617c/generic)
+#   DTS     : target/linux/rtl9617c/dts/rtl9617c-pt1570-r10-4ge.dts
+#   产物    : bin/targets/rtl9617c/generic/
+#             *-squashfs-sysupgrade.itb   生产固件
+#             *-initramfs-recovery.itb    恢复固件
 #
-# 三个阶段（严格串行，前一步失败则不继续）：
-#   ① precheck     预检：环境 + 设备配置 + 依赖全检
-#   ② build-release 编译并发布：编译固件（含 Nikki 依赖包）+ 创建 GitHub Release
-#   ③ nikki-deps   Nikki 依赖：加源 + 补依赖定义；本体不安装/不编译（依赖已在阶段②编入固件）
+# 两个 job：
+#   ① precheck  预检（30 秒级：架构/内存/磁盘/工具/设备配置/feed/目标包可解析）
+#   ② build     编译 → 校验 → Release → 制品；失败时自动重跑 V=s 抓真实错误并上传日志
 #
-# 触发方式：
-#   - 手动：Actions 页面 Run workflow（可选填 release_tag）
-#   - 标签：推送 pt1570-r10-4ge-* 标签自动触发
+# 触发：
+#   - Actions → Run workflow（可填 release_tag；勾 with_nikki 则把 nikki 本体一起编进固件）
+#   - 推送 pt1570-r10-4ge-* 标签
 # =============================================================================
 
-name: PT1570-R10 4GE 固件（预检 → 编译发布 → Nikki 依赖）
+name: PT1570-R10 4GE 固件
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release 标签（留空则按日期时间自动生成）'
+        description: 'Release 标签（留空 = pt1570-r10-4ge-<UTC 年月日-时分>）'
         required: false
         type: string
+      with_nikki:
+        description: '把 nikki / luci-app-nikki 本体也编进固件（默认只编依赖）'
+        required: false
+        type: boolean
+        default: false
   push:
     tags:
       - 'pt1570-r10-4ge-*'
 
 permissions:
-  contents: write   # 创建 Release / 上传资产需要
+  contents: write
 
 concurrency:
-  group: pt1570-r10-4ge-build
+  group: pt1570-r10-4ge-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -44,135 +47,110 @@ env:
   PROFILE: youhua_pt1570_r10_4ge
   DTS: rtl9617c-pt1570-r10-4ge
   OUT_DIR: bin/targets/rtl9617c/generic
-  # Nikki 官方源（用于依赖检查/补齐，不安装）
-  NIKKI_FEED_LINE: 'src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git;main'
+  # 固件内必需的 Nikki 运行依赖（本体默认不装）
   NIKKI_DEPS: 'ca-bundle curl yq firewall4 ip-full kmod-inet-diag kmod-nft-socket kmod-nft-tproxy kmod-tun kmod-dummy'
+  NIKKI_FEED: 'src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git;main'
 
 jobs:
   # ---------------------------------------------------------------------------
-  # ① 预检：环境 + 配置 + 依赖全检
+  # ① 预检：只做静态检查，几十秒出结果，不跑 make defconfig
   # ---------------------------------------------------------------------------
   precheck:
-    name: ① 预检（环境 + 配置 + 依赖）
+    name: ① 预检
     runs-on: ubuntu-22.04
-    outputs:
-      summary: ${{ steps.report.outputs.summary }}
+    timeout-minutes: 15
     steps:
-      - name: 检出源码
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: "[环境] 架构 / 内存 / 磁盘"
+      - name: 环境（架构 / 内存 / 磁盘）
         run: |
-          set -e
-          echo "::group::环境信息"
-          echo "架构: $(uname -m)"
-          echo "内存:"; free -h
-          echo "磁盘:"; df -h .
-          echo "::endgroup::"
+          set -eu
+          echo "架构 : $(uname -m)"
+          free -h
+          df -h /
+          [ "$(uname -m)" = "x86_64" ] || { echo "::error::需要 x86_64"; exit 1; }
+          mem_kb=$(awk '/MemTotal/{print $2}' /proc/meminfo)
+          [ $((mem_kb / 1024 / 1024)) -ge 4 ] || { echo "::error::内存不足 4GB"; exit 1; }
 
-          [ "$(uname -m)" = "x86_64" ] || { echo "::error::需要 AMD64 架构，当前为 $(uname -m)"; exit 1; }
-
-          mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
-          mem_gb=$((mem_kb / 1024 / 1024))
-          echo "可用内存约 ${mem_gb} GB"
-          [ "$mem_gb" -ge 4 ] || { echo "::error::内存不足 4GB（当前 ${mem_gb}GB）"; exit 1; }
-
-          avail_gb=$(df -BG . | awk 'NR==2 {gsub(/G/,"",$4); print $4}')
-          echo "可用磁盘约 ${avail_gb} GB（编译阶段会先释放 runner 空间）"
-          [ "$avail_gb" -ge 5 ] || { echo "::error::初始磁盘空间不足 5GB"; exit 1; }
-
-      - name: "[环境] 关键工具检查"
+      - name: 工具链
         run: |
-          set -e
-          missing=0
-          for t in git make gcc g++ python3 perl flex bison gawk gettext curl wget tar unzip gzip; do
-            if command -v "$t" >/dev/null 2>&1; then
-              echo "  [OK] $t"
-            else
-              echo "  [缺失] $t"
-              missing=1
-            fi
+          set -eu
+          missing=""
+          for t in git make gcc g++ python3 perl rsync unzip gawk bison flex gettext \
+                   patch cpio bzip2 zstd xxd; do
+            command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
           done
-          [ "$missing" -eq 0 ] || { echo "::error::基础工具缺失（编译阶段将尝试 apt 安装）"; exit 1; }
-
-      - name: "[配置] 设备 target / profile / DTS 存在性"
-        run: |
-          set -e
-          echo "::group::设备配置检查"
-          fail=0
-
-          check() { if eval "$1"; then echo "  [OK] $2"; else echo "  [缺失] $2"; fail=1; fi; }
-
-          check "grep -q '^BOARD:=rtl9617c' target/linux/rtl9617c/Makefile" \
-                "target/linux/rtl9617c/Makefile -> BOARD:=rtl9617c"
-          check "grep -q '^SUBTARGETS:=generic' target/linux/rtl9617c/Makefile" \
-                "target/linux/rtl9617c/Makefile -> SUBTARGETS:=generic"
-          check "grep -q 'define Device/${PROFILE}' target/linux/rtl9617c/image/Makefile" \
-                "image/Makefile -> Device/${PROFILE}"
-          check "grep -q 'TARGET_DEVICES += ${PROFILE}' target/linux/rtl9617c/image/Makefile" \
-                "image/Makefile -> TARGET_DEVICES += ${PROFILE}"
-          check "grep -q 'DEVICE_DTS := ${DTS}' target/linux/rtl9617c/image/Makefile" \
-                "image/Makefile -> DEVICE_DTS := ${DTS}"
-          check "test -f target/linux/rtl9617c/dts/${DTS}.dts" \
-                "DTS 文件 target/linux/rtl9617c/dts/${DTS}.dts"
-
-          echo "::endgroup::"
-          [ "$fail" -eq 0 ] || { echo "::error::设备配置预检失败，请检查 rtl9617c target"; exit 1; }
-          echo "设备 youhua_pt1570_r10_4ge 配置完整。"
-
-      - name: "[依赖] feeds 源与 Nikki 依赖可获取性（静态检查）"
-        run: |
-          set -e
-          echo "::group::依赖预检"
-          fail=0
-          for feed in packages luci routing rtl9617c; do
-            if grep -qE "^src-git[[:space:]]+${feed}[[:space:]]" feeds.conf.default; then
-              echo "  [OK] feed: ${feed}"
-            else
-              echo "  [缺失] feed: ${feed}"
-              fail=1
-            fi
-          done
-
-          echo "Nikki 依赖清单: ${NIKKI_DEPS}"
-          if grep -q '^src-git nikki ' feeds.conf.default; then
-            echo "  [OK] Nikki 源已存在于 feeds.conf.default"
-          else
-            echo "  [提示] Nikki 源未配置，将在阶段③补源（不安装）"
+          if [ -n "$missing" ]; then
+            echo "::error::缺少工具:$missing"
+            exit 1
           fi
-          echo "::endgroup::"
-          [ "$fail" -eq 0 ] || { echo "::error::关键 feed 缺失，预检失败"; exit 1; }
+          echo "全部工具就绪"
 
-      - name: 预检通过
-        id: report
+      - name: 设备 target / profile / DTS
         run: |
-          echo "summary=预检通过：环境/设备配置/feeds 依赖均满足" >> "$GITHUB_OUTPUT"
-          echo "✅ 预检全部通过，进入编译阶段。"
+          set -eu
+          fail=0
+          chk() { if eval "$1"; then echo "  [OK] $2"; else echo "  [缺失] $2"; fail=1; fi; }
+
+          chk "grep -q '^BOARD:=${TARGET}\$' target/linux/${TARGET}/Makefile" \
+              "target/linux/${TARGET}/Makefile: BOARD:=${TARGET}"
+          chk "grep -q '^SUBTARGETS:=${SUBTARGET}\$' target/linux/${TARGET}/Makefile" \
+              "target/linux/${TARGET}/Makefile: SUBTARGETS:=${SUBTARGET}"
+          chk "grep -q 'define Device/${PROFILE}\$' target/linux/${TARGET}/image/Makefile" \
+              "image/Makefile: Device/${PROFILE}"
+          chk "grep -q 'TARGET_DEVICES += ${PROFILE}\$' target/linux/${TARGET}/image/Makefile" \
+              "image/Makefile: TARGET_DEVICES += ${PROFILE}"
+          chk "grep -q 'DEVICE_DTS := ${DTS}\$' target/linux/${TARGET}/image/Makefile" \
+              "image/Makefile: DEVICE_DTS := ${DTS}"
+          chk "test -f target/linux/${TARGET}/dts/${DTS}.dts" \
+              "dts/${DTS}.dts"
+          [ "$fail" -eq 0 ] || { echo "::error::设备定义不完整"; exit 1; }
+
+      - name: feeds 源
+        run: |
+          set -eu
+          fail=0
+          for f in packages luci routing rtl9617c; do
+            if grep -qE "^src-git[[:space:]]+${f}[[:space:]]" feeds.conf.default; then
+              echo "  [OK] feed: $f"
+            else
+              echo "  [缺失] feed: $f"; fail=1
+            fi
+          done
+          [ "$fail" -eq 0 ] || { echo "::error::feeds.conf.default 缺少关键源"; exit 1; }
 
   # ---------------------------------------------------------------------------
-  # ② 编译并发布固件
+  # ② 编译 + 校验 + 发布
   # ---------------------------------------------------------------------------
-  build-release:
-    name: ② 编译并发布固件
+  build:
+    name: ② 编译并发布
     needs: precheck
-    # 依赖 precheck：预检失败（failure）时本 job 默认的 needs 逻辑不会运行，流程到此停止
     runs-on: ubuntu-22.04
+    timeout-minutes: 360
     steps:
-      - name: 检出源码
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: 释放 runner 磁盘空间
+      # ---- 磁盘：清掉 runner 上的大件（Android SDK / dotnet / ghc 等约 20GB） ----
+      - name: 释放磁盘
         run: |
-          set -e
-          echo "清理前:"; df -h . | tail -1
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
-                      "$AGENT_TOOLSDIRECTORY" 2>/dev/null || true
-          sudo apt-get clean || true
-          echo "清理后:"; df -h . | tail -1
+          set -eu
+          echo "清理前：$(df -h / | awk 'NR==2{print $4}') 可用"
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache \
+                      /usr/local/.ghcup /usr/share/swift /usr/share/sbt /usr/local/share/boost \
+                      /usr/local/lib/node_modules /usr/share/miniconda /opt/az 2>/dev/null || true
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/* 2>/dev/null || true
+          avail=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          echo "清理后：${avail}GB 可用"
+          # 全新 target 完整编译（toolchain + kernel + rootfs + 镜像）约需 20~25GB
+          if [ "$avail" -lt 22 ]; then
+            echo "::error::可用磁盘仅 ${avail}GB，不足 22GB，编译会在中途 ENOSPC 失败"
+            exit 1
+          fi
 
       - name: 安装编译依赖
         run: |
-          set -e
+          set -eu
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends \
             ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
@@ -185,223 +163,185 @@ jobs:
             python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig \
             texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
 
-      - name: 更新并安装 feeds
+      # ---- ccache：失败重跑时不用从头编，第二次起通常快一半以上 ----
+      - name: ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ env.PROFILE }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ env.PROFILE }}-
+
+      - name: feeds update / install（失败重试 3 次）
         run: |
-          set -e
-          ./scripts/feeds update -a
-          ./scripts/feeds install -a
+          set -eu
+          ok=0
+          for i in 1 2 3; do
+            if ./scripts/feeds update -a && ./scripts/feeds install -a; then ok=1; break; fi
+            echo "::warning::feeds 第 $i 次失败，10 秒后重试"
+            sleep 10
+          done
+          [ "$ok" -eq 1 ] || { echo "::error::feeds update/install 连续失败（网络问题）"; exit 1; }
 
-      - name: 生成 .config（选中 PT1570-R10 4GE）
+      - name: feeds 子模块（rtl9617c 源里的驱动包）
         run: |
-          set -e
-          cat > .config <<'EOF'
-          CONFIG_TARGET_rtl9617c=y
-          CONFIG_TARGET_rtl9617c_generic=y
-          CONFIG_TARGET_rtl9617c_generic_DEVICE_youhua_pt1570_r10_4ge=y
+          set -eu
+          if [ -d feeds/rtl9617c/.git ]; then
+            git -C feeds/rtl9617c submodule update --init --recursive --depth 1 || true
+          fi
+          for d in rtl9617c-pon-control rtl9617c-pe-offload rtl9617c-wfo; do
+            if [ -f "feeds/rtl9617c/$d/Makefile" ]; then
+              echo "  [OK] $d"
+            else
+              echo "::error::feeds/rtl9617c/$d 为空（子模块未拉取）"; exit 1
+            fi
+          done
 
-          # Nikki 依赖包编入固件（按 nikkinikki-org/OpenWrt-nikki 的依赖清单）
-          # 注意：仅编入依赖，不编入 nikki / luci-app-nikki 本体
-          CONFIG_PACKAGE_ca-bundle=y
-          CONFIG_PACKAGE_curl=y
-          CONFIG_PACKAGE_yq=y
-          CONFIG_PACKAGE_firewall4=y
-          CONFIG_PACKAGE_ip-full=y
-          CONFIG_PACKAGE_kmod-inet-diag=y
-          CONFIG_PACKAGE_kmod-nft-socket=y
-          CONFIG_PACKAGE_kmod-nft-tproxy=y
-          CONFIG_PACKAGE_kmod-tun=y
-          CONFIG_PACKAGE_kmod-dummy=y
+      - name: 可选：加入 nikki 源
+        if: ${{ inputs.with_nikki }}
+        run: |
+          set -eu
+          grep -q '^src-git nikki ' feeds.conf.default || printf '\n%s\n' "$NIKKI_FEED" >> feeds.conf.default
+          ./scripts/feeds update nikki
+          ./scripts/feeds install nikki luci-app-nikki
 
-          # 设备默认包由 image/Makefile 的 DEVICE_PACKAGES 提供：
-          #   omcproxy rtl9617c-pon-control rtl9617c-pe-offload
-          #   wpad-mbedtls kmod-rtw89-8852ce kmod-rtw89-8192xbe kmod-rtl9617c-wfo
-          EOF
+      # ---- 写配置 → defconfig → 逐项核对，任何一项被 kconfig 丢掉就立刻报错 ----
+      - name: 生成并校验 .config
+        run: |
+          set -eu
+          {
+            echo "CONFIG_TARGET_${TARGET}=y"
+            echo "CONFIG_TARGET_${TARGET}_${SUBTARGET}=y"
+            echo "CONFIG_TARGET_${TARGET}_${SUBTARGET}_DEVICE_${PROFILE}=y"
+            echo "CONFIG_CCACHE=y"
+            echo
+            for p in $NIKKI_DEPS; do echo "CONFIG_PACKAGE_${p}=y"; done
+            if [ "${{ inputs.with_nikki }}" = "true" ]; then
+              echo "CONFIG_PACKAGE_nikki=y"
+              echo "CONFIG_PACKAGE_luci-app-nikki=y"
+            fi
+          } > .config
+
           make defconfig
-          echo "---- 目标配置确认 ----"
-          grep -E '^CONFIG_TARGET_(rtl9617c|rtl9617c_generic|rtl9617c_generic_DEVICE)' .config
-          echo "---- Nikki 依赖包选中确认（=y 表示已编入固件）----"
-          grep -E '^CONFIG_PACKAGE_(ca-bundle|curl|yq|firewall4|ip-full|kmod-inet-diag|kmod-nft-socket|kmod-nft-tproxy|kmod-tun|kmod-dummy)=' .config || true
+
+          # 设备
+          grep -qx "CONFIG_TARGET_${TARGET}_${SUBTARGET}_DEVICE_${PROFILE}=y" .config \
+            || { echo "::error::设备 ${PROFILE} 未被选中"; exit 1; }
+
+          # 依赖包：必须是 =y，否则固件里没有这个包
+          missing=""
+          for p in $NIKKI_DEPS; do
+            grep -qx "CONFIG_PACKAGE_${p}=y" .config || missing="$missing $p"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::以下包未进入配置（名称写错 / feed 缺失 / 依赖冲突）:$missing"
+            grep -E "^# CONFIG_PACKAGE_(ca-bundle|curl|yq|firewall4|ip-full) is not set" .config || true
+            exit 1
+          fi
+
+          echo "---- 设备默认包（DEVICE_PACKAGES）----"
+          grep -E "^CONFIG_PACKAGE_(omcproxy|rtl9617c-.*|kmod-rtw89-.*|wpad-.*)=" .config || true
+          echo "---- Nikki 依赖 ----"
+          grep -E "^CONFIG_PACKAGE_(ca-bundle|curl|yq|firewall4|ip-full|kmod-inet-diag|kmod-nft-socket|kmod-nft-tproxy|kmod-tun|kmod-dummy)=" .config
 
       - name: 预下载源码包
-        run: make -j$(nproc) download
+        run: |
+          set -o pipefail
+          for i in 1 2 3; do
+            make -j"$(nproc)" download 2>&1 | tail -n 50 && exit 0
+            echo "::warning::download 第 $i 次失败，重试"
+            sleep 15
+          done
+          echo "::error::源码包下载连续失败"
+          exit 1
 
+      # ---- 编译：完整日志落盘（不刷屏），失败后单独重跑被抓真实错误 ----
       - name: 编译固件
-        run: make -j$(nproc)
+        run: |
+          set -o pipefail
+          make -j"$(( $(nproc) + 1 ))" 2>&1 | tee build.log
+          echo "编译成功"
+
+      - name: 失败重跑（V=s 抓真实错误）
+        if: failure()
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            echo "==================== 编译失败，以下为 make -j1 V=s 的尾部输出 ===================="
+            make -j1 V=s 2>&1 | tail -n 500
+          } | tee error.log
+          echo "---- 磁盘 ----"
+          df -h / || true
+          echo "---- 内核编译错误汇总 ----"
+          grep -rE "\*\*\* \[.*\] Error [0-9]+" logs/ 2>/dev/null | tail -n 40 || true
+
+      - name: 上传构建日志（失败时）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ github.run_number }}
+          path: |
+            build.log
+            error.log
+            logs/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: 收集并校验产物
-        id: artifacts
         run: |
-          set -e
-          echo "::group::产物列表 ${OUT_DIR}"
+          set -eu
           ls -lh "${OUT_DIR}" || { echo "::error::产物目录不存在"; exit 1; }
-          echo "::endgroup::"
 
           mkdir -p firmware
-          cp -v "${OUT_DIR}"/*pt1570_r10_4ge*.itb firmware/ 2>/dev/null || true
+          shopt -s nullglob
+          imgs=( "${OUT_DIR}"/*"${PROFILE}"*.itb )
+          [ "${#imgs[@]}" -gt 0 ] || { echo "::error::没有找到 ${PROFILE} 的 .itb"; exit 1; }
+          cp -v "${imgs[@]}" firmware/
           [ -f "${OUT_DIR}/sha256sums" ] && cp -v "${OUT_DIR}/sha256sums" firmware/
 
-          shopt -s nullglob
-          files=(firmware/*)
-          [ "${#files[@]}" -gt 0 ] || { echo "::error::未找到 PT1570-R10 4GE 固件"; exit 1; }
-          echo "共收集 ${#files[@]} 个文件："
-          printf '  %s\n' "${files[@]}"
+          # 逐个校验，校验失败直接终止，避免把坏固件发出去
+          ( cd firmware && for f in *.itb; do
+              want=$(awk -v n="$f" '$2==n{print $1}' sha256sums)
+              [ -z "$want" ] && { echo "::warning::$f 不在 sha256sums 中"; continue; }
+              got=$(sha256sum "$f" | awk '{print $1}')
+              [ "$want" = "$got" ] || { echo "::error::$f 校验失败"; exit 1; }
+              echo "  [OK] $f  $got"
+            done )
 
-          if [ -f firmware/sha256sums ]; then
-            (cd firmware && sha256sum -c sha256sums 2>/dev/null | grep -i 'pt1570_r10_4ge' || true)
-          fi
+          echo "---- firmware/ ----"
+          ls -lh firmware/
 
       - name: 确定 Release 标签
         id: tag
         run: |
-          set -e
+          set -eu
           tag="${{ inputs.release_tag }}"
-          if [ -z "$tag" ]; then
-            tag="pt1570-r10-4ge-$(date -u +%Y%m%d-%H%M)"
-          fi
+          [ -n "$tag" ] || tag="pt1570-r10-4ge-$(date -u +%Y%m%d-%H%M)"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "Release 标签: ${tag}"
+          echo "Release: ${tag}"
 
-      - name: 创建 GitHub Release 并上传固件
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.tag.outputs.tag }}
-        run: |
-          set -e
-          notes="PT1570-R10 4GE (Youhua / RTL9617C Taurus) 固件
-          
-          由 GitHub Actions 自动构建。
-          - 生产固件：*-squashfs-sysupgrade.itb
-          - 恢复固件：*-initramfs-recovery.itb
-          
-          刷机前请核对 cat /tmp/sysinfo/board_name 与 profile 一致。"
-          gh release create "$TAG" firmware/* \
-            --title "$TAG" \
-            --notes "$notes" \
-            --verify-tag 2>/dev/null || \
-          gh release create "$TAG" firmware/* \
-            --title "$TAG" \
-            --notes "$notes"
+      - name: 发布 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: ${{ steps.tag.outputs.tag }}
+          fail_on_unmatched_files: true
+          files: firmware/*
+          body: |
+            PT1570-R10 4GE（Youhua / RTL9617C Taurus）固件，GitHub Actions 构建。
 
-      - name: 上传固件为 Actions 制品（备份）
+            - 生产固件：`*-squashfs-sysupgrade.itb`
+            - 恢复固件：`*-initramfs-recovery.itb`
+            - 内建 Nikki 运行依赖：${{ env.NIKKI_DEPS }}
+              （Nikki 本体默认未安装，可 `opkg install` 或重新跑勾选 with_nikki）
+
+            刷机前核对：`cat /tmp/sysinfo/board_name` 应为 `youhua,pt1570-r10-4ge`。
+
+      - name: 上传 Actions 制品（备份）
         uses: actions/upload-artifact@v4
         with:
-          name: firmware-pt1570-r10-4ge-${{ steps.tag.outputs.tag }}
+          name: firmware-${{ steps.tag.outputs.tag }}
           path: firmware/*
           if-no-files-found: error
           retention-days: 30
-
-  # ---------------------------------------------------------------------------
-  # ③ Nikki 依赖检查与补齐：加源 + 补依赖定义，但不安装 / 不编译
-  # ---------------------------------------------------------------------------
-  nikki-deps:
-    name: ③ Nikki 依赖检查与补齐（加源 / 补定义 / 不安装）
-    needs: build-release
-    runs-on: ubuntu-22.04
-    steps:
-      - name: 检出源码
-        uses: actions/checkout@v4
-
-      - name: 检查并补齐 Nikki 源（缺失则追加，不安装）
-        id: feed
-        run: |
-          set -e
-          if grep -q '^src-git nikki ' feeds.conf.default; then
-            echo "Nikki 源已存在，无需追加。"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            printf '\n%s\n' "$NIKKI_FEED_LINE" >> feeds.conf.default
-            echo "已在 feeds.conf.default 追加 Nikki 源。"
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-          echo "---- 当前 feeds.conf.default ----"
-          cat feeds.conf.default
-
-      - name: 拉取 feed 定义（仅 update，不 install）
-        run: |
-          set -e
-          # update 只拉取包定义，不创建 package/feeds 软链；不执行 feeds install
-          ./scripts/feeds update -a
-
-      - name: 逐一检查 Nikki 依赖包定义是否可解析
-        id: deps
-        run: |
-          set -e
-          missing=""
-          report="| 依赖包 | 定义状态 |\n| --- | --- |\n"
-          for dep in $NIKKI_DEPS; do
-            found=0
-            # 用户态包：feeds search / Package 定义
-            if ./scripts/feeds search "$dep" 2>/dev/null | grep -qi "$dep"; then
-              found=1
-            elif grep -rqsE "define Package/${dep}([[:space:]]|$)" package/ feeds/ 2>/dev/null; then
-              found=1
-            fi
-            # 内核模块：KernelPackage 定义
-            if [ "$found" -eq 0 ] && grep -rqsE "define KernelPackage/${dep}([[:space:]]|$)" \
-                 package/kernel/linux/modules/ feeds/ 2>/dev/null; then
-              found=1
-            fi
-            if [ "$found" -eq 1 ]; then
-              echo "  [OK] ${dep}"
-              report="${report}| ${dep} | ✅ 已找到定义 |\n"
-            else
-              echo "  [缺失] ${dep}"
-              report="${report}| ${dep} | ❌ 未找到定义（需补源或手动补包） |\n"
-              missing="${missing} ${dep}"
-            fi
-          done
-          echo "missing=${missing}" >> "$GITHUB_OUTPUT"
-          printf "$report" > nikki-deps-report.md
-
-      - name: 生成补齐补丁与说明（不修改编译配置）
-        run: |
-          set -e
-          {
-            echo "# Nikki 依赖检查报告（PT1570-R10 4GE）"
-            echo
-            echo "## 处理结果"
-            echo "- Nikki 源：${{ steps.feed.outputs.changed == 'true' && '本次已追加' || '原已存在' }}"
-            echo "- 依赖定义补齐：源与包定义已就绪（feeds update 完成）"
-            echo "- **未安装 Nikki**：未执行 \`./scripts/feeds install\`，未将 nikki 写入 .config，未编译进固件"
-            echo
-            echo "## 依赖逐项状态"
-            echo
-            cat nikki-deps-report.md
-            echo
-            echo "## 缺失项"
-            if [ -n "${{ steps.deps.outputs.missing }}" ]; then
-              echo "以下依赖未找到定义，需检查 feed 版本：${{ steps.deps.outputs.missing }}"
-            else
-              echo "无。所有 Nikki 依赖的定义均可解析。"
-            fi
-            echo
-            echo "## 如何手动启用 Nikki（本工作流刻意不执行）"
-            echo '```sh'
-            echo './scripts/feeds install nikki luci-app-nikki'
-            echo 'make menuconfig   # 选中 LuCI -> Applications -> luci-app-nikki'
-            echo 'make -j$(nproc)'
-            echo '```'
-          } > NIKKI_DEPS.md
-
-          # 仅对 feeds.conf.default 的改动生成补丁，供用户按需应用
-          git diff -- feeds.conf.default > nikki-feed.patch || true
-          echo "---- 补丁 nikki-feed.patch ----"
-          cat nikki-feed.patch
-
-      - name: 上传依赖报告与补丁
-        uses: actions/upload-artifact@v4
-        with:
-          name: nikki-deps-report
-          path: |
-            NIKKI_DEPS.md
-            nikki-deps-report.md
-            nikki-feed.patch
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: 完成
-        run: |
-          echo "✅ Nikki 依赖检查完成：已加源并确认依赖定义，未安装、未编译 Nikki。"
-          if [ -n "${{ steps.deps.outputs.missing }}" ]; then
-            echo "::warning::部分依赖定义未找到：${{ steps.deps.outputs.missing }} —— 详见产物报告"
-          fi
