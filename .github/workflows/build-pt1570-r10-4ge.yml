@@ -1,0 +1,391 @@
+# =============================================================================
+# PT1570-R10 4GE (Youhua / RTL9617C Taurus) 固件构建工作流
+#
+# 目标设备 : youhua_pt1570_r10_4ge
+#            DTS = target/linux/rtl9617c/dts/rtl9617c-pt1570-r10-4ge.dts
+#            target = rtl9617c/generic
+# 产物目录 : bin/targets/rtl9617c/generic/
+#   - *-squashfs-sysupgrade.itb  生产固件
+#   - *-initramfs-recovery.itb   恢复固件
+#
+# 三个阶段（严格串行，前一步失败则不继续）：
+#   ① precheck     预检：环境 + 设备配置 + 依赖全检
+#   ② build-release 编译并发布：编译固件 + 创建 GitHub Release
+#   ③ nikki-deps   Nikki 依赖：加源 + 补依赖定义，但不安装/不编译
+#
+# 触发方式：
+#   - 手动：Actions 页面 Run workflow（可选填 release_tag）
+#   - 标签：推送 pt1570-r10-4ge-* 标签自动触发
+# =============================================================================
+
+name: PT1570-R10 4GE 固件（预检 → 编译发布 → Nikki 依赖）
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release 标签（留空则按日期时间自动生成）'
+        required: false
+        type: string
+  push:
+    tags:
+      - 'pt1570-r10-4ge-*'
+
+permissions:
+  contents: write   # 创建 Release / 上传资产需要
+
+concurrency:
+  group: pt1570-r10-4ge-build
+  cancel-in-progress: false
+
+env:
+  TARGET: rtl9617c
+  SUBTARGET: generic
+  PROFILE: youhua_pt1570_r10_4ge
+  DTS: rtl9617c-pt1570-r10-4ge
+  OUT_DIR: bin/targets/rtl9617c/generic
+  # Nikki 官方源（用于依赖检查/补齐，不安装）
+  NIKKI_FEED_LINE: 'src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git;main'
+  NIKKI_DEPS: 'ca-bundle curl yq firewall4 ip-full kmod-inet-diag kmod-nft-socket kmod-nft-tproxy kmod-tun kmod-dummy'
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # ① 预检：环境 + 配置 + 依赖全检
+  # ---------------------------------------------------------------------------
+  precheck:
+    name: ① 预检（环境 + 配置 + 依赖）
+    runs-on: ubuntu-22.04
+    outputs:
+      summary: ${{ steps.report.outputs.summary }}
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: "[环境] 架构 / 内存 / 磁盘"
+        run: |
+          set -e
+          echo "::group::环境信息"
+          echo "架构: $(uname -m)"
+          echo "内存:"; free -h
+          echo "磁盘:"; df -h .
+          echo "::endgroup::"
+
+          [ "$(uname -m)" = "x86_64" ] || { echo "::error::需要 AMD64 架构，当前为 $(uname -m)"; exit 1; }
+
+          mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+          mem_gb=$((mem_kb / 1024 / 1024))
+          echo "可用内存约 ${mem_gb} GB"
+          [ "$mem_gb" -ge 4 ] || { echo "::error::内存不足 4GB（当前 ${mem_gb}GB）"; exit 1; }
+
+          avail_gb=$(df -BG . | awk 'NR==2 {gsub(/G/,"",$4); print $4}')
+          echo "可用磁盘约 ${avail_gb} GB（编译阶段会先释放 runner 空间）"
+          [ "$avail_gb" -ge 5 ] || { echo "::error::初始磁盘空间不足 5GB"; exit 1; }
+
+      - name: "[环境] 关键工具检查"
+        run: |
+          set -e
+          missing=0
+          for t in git make gcc g++ python3 perl flex bison gawk gettext curl wget tar unzip gzip; do
+            if command -v "$t" >/dev/null 2>&1; then
+              echo "  [OK] $t"
+            else
+              echo "  [缺失] $t"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || { echo "::error::基础工具缺失（编译阶段将尝试 apt 安装）"; exit 1; }
+
+      - name: "[配置] 设备 target / profile / DTS 存在性"
+        run: |
+          set -e
+          echo "::group::设备配置检查"
+          fail=0
+
+          check() { if eval "$1"; then echo "  [OK] $2"; else echo "  [缺失] $2"; fail=1; fi; }
+
+          check "grep -q '^BOARD:=rtl9617c' target/linux/rtl9617c/Makefile" \
+                "target/linux/rtl9617c/Makefile -> BOARD:=rtl9617c"
+          check "grep -q '^SUBTARGETS:=generic' target/linux/rtl9617c/Makefile" \
+                "target/linux/rtl9617c/Makefile -> SUBTARGETS:=generic"
+          check "grep -q 'define Device/${PROFILE}' target/linux/rtl9617c/image/Makefile" \
+                "image/Makefile -> Device/${PROFILE}"
+          check "grep -q 'TARGET_DEVICES += ${PROFILE}' target/linux/rtl9617c/image/Makefile" \
+                "image/Makefile -> TARGET_DEVICES += ${PROFILE}"
+          check "grep -q 'DEVICE_DTS := ${DTS}' target/linux/rtl9617c/image/Makefile" \
+                "image/Makefile -> DEVICE_DTS := ${DTS}"
+          check "test -f target/linux/rtl9617c/dts/${DTS}.dts" \
+                "DTS 文件 target/linux/rtl9617c/dts/${DTS}.dts"
+
+          echo "::endgroup::"
+          [ "$fail" -eq 0 ] || { echo "::error::设备配置预检失败，请检查 rtl9617c target"; exit 1; }
+          echo "设备 youhua_pt1570_r10_4ge 配置完整。"
+
+      - name: "[依赖] feeds 源与 Nikki 依赖可获取性（静态检查）"
+        run: |
+          set -e
+          echo "::group::依赖预检"
+          fail=0
+          for feed in packages luci routing rtl9617c; do
+            if grep -qE "^src-git[[:space:]]+${feed}[[:space:]]" feeds.conf.default; then
+              echo "  [OK] feed: ${feed}"
+            else
+              echo "  [缺失] feed: ${feed}"
+              fail=1
+            fi
+          done
+
+          echo "Nikki 依赖清单: ${NIKKI_DEPS}"
+          if grep -q '^src-git nikki ' feeds.conf.default; then
+            echo "  [OK] Nikki 源已存在于 feeds.conf.default"
+          else
+            echo "  [提示] Nikki 源未配置，将在阶段③补源（不安装）"
+          fi
+          echo "::endgroup::"
+          [ "$fail" -eq 0 ] || { echo "::error::关键 feed 缺失，预检失败"; exit 1; }
+
+      - name: 预检通过
+        id: report
+        run: |
+          echo "summary=预检通过：环境/设备配置/feeds 依赖均满足" >> "$GITHUB_OUTPUT"
+          echo "✅ 预检全部通过，进入编译阶段。"
+
+  # ---------------------------------------------------------------------------
+  # ② 编译并发布固件
+  # ---------------------------------------------------------------------------
+  build-release:
+    name: ② 编译并发布固件
+    needs: precheck
+    # 依赖 precheck：预检失败（failure）时本 job 默认的 needs 逻辑不会运行，流程到此停止
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 释放 runner 磁盘空间
+        run: |
+          set -e
+          echo "清理前:"; df -h . | tail -1
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+                      "$AGENT_TOOLSDIRECTORY" 2>/dev/null || true
+          sudo apt-get clean || true
+          echo "清理后:"; df -h . | tail -1
+
+      - name: 安装编译依赖
+        run: |
+          set -e
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext \
+            gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool \
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build \
+            p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig \
+            texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+
+      - name: 更新并安装 feeds
+        run: |
+          set -e
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: 生成 .config（选中 PT1570-R10 4GE）
+        run: |
+          set -e
+          cat > .config <<'EOF'
+          CONFIG_TARGET_rtl9617c=y
+          CONFIG_TARGET_rtl9617c_generic=y
+          CONFIG_TARGET_rtl9617c_generic_DEVICE_youhua_pt1570_r10_4ge=y
+          # 设备默认包由 image/Makefile 的 DEVICE_PACKAGES 提供：
+          #   omcproxy rtl9617c-pon-control rtl9617c-pe-offload
+          #   wpad-mbedtls kmod-rtw89-8852ce kmod-rtw89-8192xbe kmod-rtl9617c-wfo
+          EOF
+          make defconfig
+          echo "---- 目标配置确认 ----"
+          grep -E '^CONFIG_TARGET_(rtl9617c|rtl9617c_generic|rtl9617c_generic_DEVICE)' .config
+
+      - name: 预下载源码包
+        run: make -j$(nproc) download
+
+      - name: 编译固件
+        run: make -j$(nproc)
+
+      - name: 收集并校验产物
+        id: artifacts
+        run: |
+          set -e
+          echo "::group::产物列表 ${OUT_DIR}"
+          ls -lh "${OUT_DIR}" || { echo "::error::产物目录不存在"; exit 1; }
+          echo "::endgroup::"
+
+          mkdir -p firmware
+          cp -v "${OUT_DIR}"/*pt1570_r10_4ge*.itb firmware/ 2>/dev/null || true
+          [ -f "${OUT_DIR}/sha256sums" ] && cp -v "${OUT_DIR}/sha256sums" firmware/
+
+          shopt -s nullglob
+          files=(firmware/*)
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::未找到 PT1570-R10 4GE 固件"; exit 1; }
+          echo "共收集 ${#files[@]} 个文件："
+          printf '  %s\n' "${files[@]}"
+
+          if [ -f firmware/sha256sums ]; then
+            (cd firmware && sha256sum -c sha256sums 2>/dev/null | grep -i 'pt1570_r10_4ge' || true)
+          fi
+
+      - name: 确定 Release 标签
+        id: tag
+        run: |
+          set -e
+          tag="${{ inputs.release_tag }}"
+          if [ -z "$tag" ]; then
+            tag="pt1570-r10-4ge-$(date -u +%Y%m%d-%H%M)"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Release 标签: ${tag}"
+
+      - name: 创建 GitHub Release 并上传固件
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -e
+          notes="PT1570-R10 4GE (Youhua / RTL9617C Taurus) 固件
+          
+          由 GitHub Actions 自动构建。
+          - 生产固件：*-squashfs-sysupgrade.itb
+          - 恢复固件：*-initramfs-recovery.itb
+          
+          刷机前请核对 cat /tmp/sysinfo/board_name 与 profile 一致。"
+          gh release create "$TAG" firmware/* \
+            --title "$TAG" \
+            --notes "$notes" \
+            --verify-tag 2>/dev/null || \
+          gh release create "$TAG" firmware/* \
+            --title "$TAG" \
+            --notes "$notes"
+
+      - name: 上传固件为 Actions 制品（备份）
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-pt1570-r10-4ge-${{ steps.tag.outputs.tag }}
+          path: firmware/*
+          if-no-files-found: error
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # ③ Nikki 依赖检查与补齐：加源 + 补依赖定义，但不安装 / 不编译
+  # ---------------------------------------------------------------------------
+  nikki-deps:
+    name: ③ Nikki 依赖检查与补齐（加源 / 补定义 / 不安装）
+    needs: build-release
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 检查并补齐 Nikki 源（缺失则追加，不安装）
+        id: feed
+        run: |
+          set -e
+          if grep -q '^src-git nikki ' feeds.conf.default; then
+            echo "Nikki 源已存在，无需追加。"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            printf '\n%s\n' "$NIKKI_FEED_LINE" >> feeds.conf.default
+            echo "已在 feeds.conf.default 追加 Nikki 源。"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "---- 当前 feeds.conf.default ----"
+          cat feeds.conf.default
+
+      - name: 拉取 feed 定义（仅 update，不 install）
+        run: |
+          set -e
+          # update 只拉取包定义，不创建 package/feeds 软链；不执行 feeds install
+          ./scripts/feeds update -a
+
+      - name: 逐一检查 Nikki 依赖包定义是否可解析
+        id: deps
+        run: |
+          set -e
+          missing=""
+          report="| 依赖包 | 定义状态 |\n| --- | --- |\n"
+          for dep in $NIKKI_DEPS; do
+            found=0
+            # 用户态包：feeds search / Package 定义
+            if ./scripts/feeds search "$dep" 2>/dev/null | grep -qi "$dep"; then
+              found=1
+            elif grep -rqsE "define Package/${dep}([[:space:]]|$)" package/ feeds/ 2>/dev/null; then
+              found=1
+            fi
+            # 内核模块：KernelPackage 定义
+            if [ "$found" -eq 0 ] && grep -rqsE "define KernelPackage/${dep}([[:space:]]|$)" \
+                 package/kernel/linux/modules/ feeds/ 2>/dev/null; then
+              found=1
+            fi
+            if [ "$found" -eq 1 ]; then
+              echo "  [OK] ${dep}"
+              report="${report}| ${dep} | ✅ 已找到定义 |\n"
+            else
+              echo "  [缺失] ${dep}"
+              report="${report}| ${dep} | ❌ 未找到定义（需补源或手动补包） |\n"
+              missing="${missing} ${dep}"
+            fi
+          done
+          echo "missing=${missing}" >> "$GITHUB_OUTPUT"
+          printf "$report" > nikki-deps-report.md
+
+      - name: 生成补齐补丁与说明（不修改编译配置）
+        run: |
+          set -e
+          {
+            echo "# Nikki 依赖检查报告（PT1570-R10 4GE）"
+            echo
+            echo "## 处理结果"
+            echo "- Nikki 源：${{ steps.feed.outputs.changed == 'true' && '本次已追加' || '原已存在' }}"
+            echo "- 依赖定义补齐：源与包定义已就绪（feeds update 完成）"
+            echo "- **未安装 Nikki**：未执行 \`./scripts/feeds install\`，未将 nikki 写入 .config，未编译进固件"
+            echo
+            echo "## 依赖逐项状态"
+            echo
+            cat nikki-deps-report.md
+            echo
+            echo "## 缺失项"
+            if [ -n "${{ steps.deps.outputs.missing }}" ]; then
+              echo "以下依赖未找到定义，需检查 feed 版本：${{ steps.deps.outputs.missing }}"
+            else
+              echo "无。所有 Nikki 依赖的定义均可解析。"
+            fi
+            echo
+            echo "## 如何手动启用 Nikki（本工作流刻意不执行）"
+            echo '```sh'
+            echo './scripts/feeds install nikki luci-app-nikki'
+            echo 'make menuconfig   # 选中 LuCI -> Applications -> luci-app-nikki'
+            echo 'make -j$(nproc)'
+            echo '```'
+          } > NIKKI_DEPS.md
+
+          # 仅对 feeds.conf.default 的改动生成补丁，供用户按需应用
+          git diff -- feeds.conf.default > nikki-feed.patch || true
+          echo "---- 补丁 nikki-feed.patch ----"
+          cat nikki-feed.patch
+
+      - name: 上传依赖报告与补丁
+        uses: actions/upload-artifact@v4
+        with:
+          name: nikki-deps-report
+          path: |
+            NIKKI_DEPS.md
+            nikki-deps-report.md
+            nikki-feed.patch
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 完成
+        run: |
+          echo "✅ Nikki 依赖检查完成：已加源并确认依赖定义，未安装、未编译 Nikki。"
+          if [ -n "${{ steps.deps.outputs.missing }}" ]; then
+            echo "::warning::部分依赖定义未找到：${{ steps.deps.outputs.missing }} —— 详见产物报告"
+          fi
