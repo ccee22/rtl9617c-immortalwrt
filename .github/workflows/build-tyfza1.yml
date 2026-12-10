@@ -381,15 +381,23 @@ jobs:
           set -euo pipefail
           cd "$BUILD_DIR"
           LOG="$GITHUB_WORKSPACE/step-feeds.log"; : > "$LOG"
+          # 控制台与日志双写：artifact 里能直接看到断言/失败原因
+          say() { echo "$*" | tee -a "$LOG"; }
 
           # video feed 在 rtl9617c 上会拽进 qt5/qt6 依赖递归，defconfig 直接报错
           sed -i 's|^src-git video |#src-git video |' feeds.conf.default
 
           run_feeds() {
             ./scripts/feeds update -a
-            # rtl9617c feed 里 PON / PE / WFO / QoS v2 / FTTR 全是 git 子模块，
+            # rtl9617c feed 里 PON / PE / WFO / QoS v2 / FXS / FTTR 全是 git 子模块，
             # 不 init 子模块则目录为空，包根本不存在
             git -C feeds/rtl9617c submodule update --init --recursive --depth 1
+            # 子模块没拉全时 update 不报错，必须自己查：'-' 开头 = 未初始化
+            bad=$(git -C feeds/rtl9617c submodule status --recursive 2>/dev/null | awk '/^-/{print $2}' || true)
+            if [ -n "$bad" ]; then
+              echo "  未初始化的子模块: $(echo $bad | tr '\n' ' ')"
+              return 1
+            fi
             # openwrt-fttr 的 Kconfig 自依赖会让 defconfig 反复报 recursive dependency
             FTTR_MK=feeds/rtl9617c/openwrt-fttr/fttr/Makefile
             if [ -f "$FTTR_MK" ]; then
@@ -402,7 +410,7 @@ jobs:
           ok=0
           for i in 1 2 3; do
             if run_feeds 2>&1 | tee -a "$LOG"; then ok=1; break; fi
-            echo "::warning::feeds 第 $i 次失败，10 秒后重试"
+            say "::warning::feeds 第 $i 次失败，10 秒后重试"
             sleep 10
           done
           if [ "$ok" -ne 1 ]; then
@@ -413,12 +421,17 @@ jobs:
             exit 1
           fi
 
-          # 子模块齐全性（空目录 = 包不存在 = 镜像缺 LuCI 应用）
-          # 注意 FXS 也是子模块：TYFZA1 四个变体都带 FXS 包
+          # 子模块齐全性：注意 rtl9617c-fxs 是"容器仓库"，根目录没有 Makefile，
+          # 包在 rtl9617c-fxs/{rtl9617c-fxs,rtl9617c-fxs-h248,rtl9617c-fxs-v90d,luci-app-rtl9617c-fxs}
+          # 下，所以只断言"目录非空且含 Makefile"，不能只看 $d/Makefile
           for d in rtl9617c-pon-control rtl9617c-pe-offload rtl9617c-wfo rtl9617c-fxs \
                    luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2; do
-            [ -f "feeds/rtl9617c/$d/Makefile" ] \
-              || { echo "::error::feeds/rtl9617c/$d 为空，子模块没拉下来"; exit 1; }
+            p="feeds/rtl9617c/$d"
+            if [ ! -d "$p" ] || [ -z "$(find "$p" -maxdepth 3 -name Makefile -print -quit 2>/dev/null)" ]; then
+              say "::error::feeds/rtl9617c/$d 为空或没有 Makefile（子模块没拉下来）"
+              exit 1
+            fi
+            say "  OK   feeds/rtl9617c/$d"
           done
 
           # rpcd exec 插件必须可执行且不能带 CRLF，否则 rpcd 不加载（LuCI 报 404）
@@ -430,7 +443,7 @@ jobs:
               tr -d '\r' < "$f" > "$f.lf" && cat "$f.lf" > "$f" && rm -f "$f.lf"
               chmod 0755 "$f"
             done || true
-          echo "feeds 就绪"
+          say "feeds 就绪"
 
       # ---- 配置：最小配置 → defconfig → 逐项断言 ----
       - name: 生成并校验 .config
