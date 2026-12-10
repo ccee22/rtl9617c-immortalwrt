@@ -377,6 +377,19 @@ jobs:
           set -euo pipefail
           cd "$BUILD_DIR"
 
+          # 失败现场留存：这一步出问题时只有控制台一行错，看不到 defconfig 到底报什么
+          LOGD="$GITHUB_WORKSPACE"
+          : > "$LOGD/defconfig.log"
+          dump_on_error() {
+            rc=$?
+            cp .config "$LOGD/Config-failed.txt" 2>/dev/null || true
+            echo "::group::defconfig 尾部 80 行"
+            tail -n 80 "$LOGD/defconfig.log" 2>/dev/null || true
+            echo "::endgroup::"
+            echo "::error::.config 阶段失败（rc=${rc}），现场见 artifact 里的 Config-failed.txt / defconfig.log"
+          }
+          trap dump_on_error ERR
+
           # ⚠️ 顺序敏感：先在空 .config 上写 target/profile，再 defconfig。
           # 先空跑 defconfig 会落到 mediatek/filogic 默认机型，残留 kmod-mac80211
           # 与平台自带 cfg80211.ko 冲突，镜像打包 Error 1。
@@ -400,7 +413,7 @@ jobs:
           # CONFIG_PACKAGE_nftables-nojson is not set
           EOF
 
-          make defconfig >/dev/null
+          make defconfig >>"$LOGD/defconfig.log" 2>&1
 
           grep -qx "CONFIG_TARGET_${TARGET}_${SUBTARGET}_DEVICE_${PROFILE}=y" .config \
             || { echo "::error::设备 ${PROFILE} 没被选中"; exit 1; }
@@ -432,7 +445,7 @@ jobs:
           for p in $ALL; do
             echo "CONFIG_PACKAGE_${p}=y" >> .config
           done
-          make defconfig >/dev/null
+          make defconfig >>"$LOGD/defconfig.log" 2>&1
 
           # defconfig 会静默丢掉未被 profile 点名的包：补两轮，仍丢就失败
           for round in 1 2; do
@@ -448,7 +461,7 @@ jobs:
                 echo '# CONFIG_PACKAGE_nftables-nojson is not set' >> .config
               fi
             done
-            make defconfig >/dev/null
+            make defconfig >>"$LOGD/defconfig.log" 2>&1
           done
 
           MISSING=$(assert_pkgs "$ALL")
@@ -658,7 +671,9 @@ jobs:
             build.log
             step-feeds.log
             download.log
+            defconfig.log
             Config-final.txt
+            Config-failed.txt
           if-no-files-found: warn
           retention-days: 30
 
