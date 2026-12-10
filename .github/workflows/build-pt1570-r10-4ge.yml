@@ -141,8 +141,9 @@ jobs:
               "image/Makefile: TARGET_DEVICES += ${PROFILE}"
           chk "grep -q 'DEVICE_DTS := ${DTS}\$' target/linux/${TARGET}/image/Makefile" \
               "image/Makefile: DEVICE_DTS := ${DTS}"
-          chk "grep -q 'SUPPORTED_DEVICES += ${COMPAT}\$' target/linux/${TARGET}/image/Makefile" \
-              "image/Makefile: SUPPORTED_DEVICES += ${COMPAT}"
+          # 赋值符随上游写法变动：本树 R10 用 ":="，其它机型有 "+="，两种都认
+          chk "grep -qE '^[[:space:]]*SUPPORTED_DEVICES[[:space:]]*[:+]?=[[:space:]]*${COMPAT}\$' target/linux/${TARGET}/image/Makefile" \
+              "image/Makefile: SUPPORTED_DEVICES 含 ${COMPAT}"
           chk "test -f target/linux/${TARGET}/dts/${DTS}.dts" "dts/${DTS}.dts"
           chk "grep -q '^CONFIG_UIMAGE_FIT_BLK=y\$' target/linux/${TARGET}/config-6.18" \
               "config-6.18: CONFIG_UIMAGE_FIT_BLK=y（fitblk 镜像必需）"
