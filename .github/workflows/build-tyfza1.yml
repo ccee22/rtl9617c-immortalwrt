@@ -1,0 +1,799 @@
+# =============================================================================
+# TYFZA1（Tianyi / Realtek RTL9617C Taurus）ImmortalWrt 云编译
+#
+#   源码    : ccee22/rtl9617c-immortalwrt（默认拉触发本次运行的提交）
+#   Target  : rtl9617c / generic
+#   机型    : 4 个变体，由 workflow_dispatch 的 device 选择
+#             tianyi_tyfza1_2p5g       → tianyi,tyfza1-2p5g       (FPGA + 2.5G)
+#             tianyi_tyfza1_4ge        → tianyi,tyfza1-4ge        (FPGA + 4GE)
+#             tianyi_tyfza1_2p5g_asic  → tianyi,tyfza1-2p5g-asic  (ASIC + 2.5G)
+#             tianyi_tyfza1_4ge_asic   → tianyi,tyfza1-4ge-asic   (ASIC + 4GE)
+#   DTS/COMPAT 不写死：运行时从 target/linux/rtl9617c/image/Makefile 的
+#             define Device/<profile> 段里解析，机型表变了也不用改 workflow
+#   产物    : bin/targets/rtl9617c/generic/*<profile>-squashfs-sysupgrade.itb
+#
+#   放置：仓库 .github/workflows/build-tyfza1.yml
+#
+# 与 PT1570-R10 那份的关系：同一 target、同一套踩坑经验，差异只在机型选择
+#   - 四个变体共用 board.d 的 LAN=PON 拓扑（lan1..lan4 + pon0），
+#     但 2.5G(FPGA) 与 ASIC 两组的 LED 映射不同，别混刷
+#   - FPGA 变体的 DEVICE_PACKAGES 额外带 squashfs-tools-unsquashfs（从原厂
+#     SquashFS 里抽 top.bin），ASIC 变体不带；由设备闭包断言兜住
+#   - 四个变体都带 FXS 包（audio-support / kmod-rtl9617c-fxs / fxs-tools）
+#
+# 通用约束（与 R10 那份一致）：
+#   - 板级资产全部来自源码树自身，只做断言，不注入外部资产
+#   - clang-18/ld.lld-18（PE 裸机固件）、rustup aarch64-musl（pon-control）
+#   - /mnt 大磁盘、feeds 子模块、video feed 关闭、fttr Kconfig 修复
+#   - dl/ccache 缓存、defconfig 后逐项断言、失败 -j1 V=s 复跑
+#   - 代理类依赖按 user-7392/nikki-concord 的 pack.py depends 编入；
+#     插件本体（nikki / mihomo / nikki-concord）一律不编且硬性排除
+#
+# 触发：Actions → Run workflow（选机型）；或推送 tyfza1-* 标签
+# =============================================================================
+
+name: TYFZA1 固件
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: '机型变体（FPGA 与 ASIC 硬件不同，刷错起不来）'
+        required: true
+        default: tianyi_tyfza1_2p5g
+        type: choice
+        options:
+          - tianyi_tyfza1_2p5g
+          - tianyi_tyfza1_4ge
+          - tianyi_tyfza1_2p5g_asic
+          - tianyi_tyfza1_4ge_asic
+      source_ref:
+        description: '源码 ref / 40 位 SHA（留空 = 触发本次运行的那个提交）'
+        required: false
+        default: ''
+        type: string
+      test_only:
+        description: '只校验配置与 defconfig，不编译（产出 .config）'
+        required: false
+        default: false
+        type: boolean
+      extra_packages:
+        description: '额外编进固件的包，空格分隔（如 passwall2 luci-app-passwall2 ipset）'
+        required: false
+        default: ''
+        type: string
+      create_release:
+        description: '编译成功后发布 GitHub Release'
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: 'Release 标签（留空 = tyfza1-<机型>-<UTC 年月日-时分>）'
+        required: false
+        default: ''
+        type: string
+  push:
+    tags:
+      - 'tyfza1-*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tyfza1-${{ inputs.device || 'default' }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TARGET: rtl9617c
+  SUBTARGET: generic
+  # 机型缺省值：dispatch 走 inputs.device，标签触发走这个
+  DEFAULT_DEVICE: tianyi_tyfza1_2p5g
+  SOURCE_REPO: ccee22/rtl9617c-immortalwrt
+  BUILD_DIR: /mnt/build_wrt
+  OUT_DIR: bin/targets/rtl9617c/generic
+  # 代理类插件的依赖集：逐字照抄 user-7392/nikki-concord 的 pack.py depends。
+  # 只编依赖，不编插件本体 —— 之后 apk add luci-app-nikki-concord 即可直接跑。
+  # busybox 恒随镜像，不参与断言。
+  CONCORD_DEPS: >-
+    luci-base rpcd-mod-ucode ucode-mod-uci
+    ca-bundle curl yq ip-full jsonfilter firewall4 nftables-json
+    kmod-inet-diag kmod-nft-socket kmod-nft-tproxy kmod-tun kmod-dummy
+  # 明确不要的包：任何一项出现在 .config 里就地失败
+  FORBIDDEN_PKGS: >-
+    nikki luci-app-nikki nikki-concord luci-app-nikki-concord
+    mihomo luci-app-mihomo mihomo-meta luci-app-mihomo-meta
+  # 缺任何一个就地失败。dnsmasq 只能是 full：本树 DEFAULT_PACKAGES.router
+  # 就是 dnsmasq-full，与 dnsmasq(nodhcpv6) 同变体组、PROVIDES 相同互相顶
+  REQUIRED_PKGS: >-
+    luci luci-app-firewall uhttpd uhttpd-mod-ubus firewall4 dnsmasq-full tc-tiny
+    luci-theme-argon luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn
+    luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2
+    kmod-gpio-button-hotplug zoneinfo-asia
+  # 有则更好，缺了只告警（包名随上游变动，不阻塞出包）
+  OPTIONAL_PKGS: >-
+    luci-ssl kmod-nft-fullcone block-mount kmod-netlink-diag
+    kmod-ipt-core kmod-ipt-nat kmod-ipt-extra kmod-ipt-tproxy kmod-ipt-ipset
+    luci-app-rtl9617c-fxs luci-i18n-rtl9617c-fxs-zh-cn
+    luci-i18n-rtl9617c-pon-zh-cn luci-i18n-rtl9617c-pe-zh-cn
+    luci-i18n-rtl9617c-qos-v2-zh-cn luci-i18n-package-manager-zh-cn
+    iperf3 ethtool htop mtr socat conntrack-tools
+    tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn
+  FORCE_UNSAFE_CONFIGURE: '1'
+  DEBIAN_FRONTEND: noninteractive
+  GIT_TERMINAL_PROMPT: '0'
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # ① 预检：解析机型 → 静态断言，不装依赖，几十秒出结果
+  # ---------------------------------------------------------------------------
+  precheck:
+    name: ① 预检
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DEVICE_IN: ${{ inputs.device || 'tianyi_tyfza1_2p5g' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 机型定义 / DTS / feeds
+        run: |
+          set -euo pipefail
+          IMA="target/linux/${TARGET}/image/Makefile"
+          if [ ! -f "$IMA" ]; then
+            echo "::warning::当前仓库不含 target/linux/${TARGET}；本 workflow 应在源码仓库 ${SOURCE_REPO} 中运行，预检跳过"
+            exit 0
+          fi
+
+          fail=0
+          chk() { if eval "$1" >/dev/null 2>&1; then echo "  [OK]   $2"; else echo "  [缺失] $2"; fail=1; fi; }
+
+          # 从 define Device/<profile> 段里取属性值
+          dev_attr() {
+            awk -v p="define Device/$1" -v a="$2" '
+              $0 == p        { f = 1; next }
+              f && /^endef/  { f = 0 }
+              f && $1 == a   { sub(/^[^:=]*[:+]?=[ \t]*/, ""); print; exit }
+            ' "$3"
+          }
+
+          PROF="${DEVICE_IN:-${DEFAULT_DEVICE}}"
+          echo "机型: $PROF"
+          if ! grep -qx "define Device/${PROF}" "$IMA"; then
+            echo "::error::image/Makefile 里没有 define Device/${PROF}"
+            echo "  本树可用机型："
+            grep -oP '(?<=^define Device/).*' "$IMA" | sed 's/^/    /'
+            exit 1
+          fi
+
+          DTS=$(dev_attr "$PROF" DEVICE_DTS "$IMA")
+          COMPAT=$(dev_attr "$PROF" SUPPORTED_DEVICES "$IMA")
+          [ -n "$DTS" ] || { echo "::error::$PROF 段里没解析到 DEVICE_DTS"; exit 1; }
+          [ -n "$COMPAT" ] || { echo "::error::$PROF 段里没解析到 SUPPORTED_DEVICES"; exit 1; }
+          echo "  DTS=${DTS}  COMPAT=${COMPAT}"
+
+          chk "grep -q '^BOARD:=${TARGET}\$' target/linux/${TARGET}/Makefile" \
+              "Makefile: BOARD:=${TARGET}"
+          chk "grep -q '^SUBTARGETS:=${SUBTARGET}\$' target/linux/${TARGET}/Makefile" \
+              "Makefile: SUBTARGETS:=${SUBTARGET}"
+          chk "grep -q 'TARGET_DEVICES += ${PROF}\$' $IMA" "image/Makefile: TARGET_DEVICES += ${PROF}"
+          chk "test -f target/linux/${TARGET}/dts/${DTS}.dts" "dts/${DTS}.dts"
+          chk "grep -q '^CONFIG_UIMAGE_FIT_BLK=y\$' target/linux/${TARGET}/config-6.18" \
+              "config-6.18: CONFIG_UIMAGE_FIT_BLK=y（fitblk 镜像必需）"
+          chk "grep -q '${COMPAT}' target/linux/${TARGET}/base-files/etc/board.d/02_network" \
+              "board.d/02_network 已注册 ${COMPAT}"
+          chk "grep -q '${COMPAT}' target/linux/${TARGET}/base-files/etc/board.d/01_leds" \
+              "board.d/01_leds 已注册 ${COMPAT}"
+
+          for f in packages luci routing rtl9617c; do
+            chk "grep -qE '^src-git[[:space:]]+${f}[[:space:]]' feeds.conf.default" "feed: ${f}"
+          done
+
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::机型定义不完整，先修上面的缺失项再编译"
+            exit 1
+          fi
+          echo "预检通过（${PROF} / ${COMPAT}）"
+
+  # ---------------------------------------------------------------------------
+  # ② 编译 → 校验 → 制品 / Release
+  # ---------------------------------------------------------------------------
+  build:
+    name: ② 编译 TYFZA1
+    needs: precheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      DEVICE_IN: ${{ inputs.device || 'tianyi_tyfza1_2p5g' }}
+    steps:
+      # ---- 磁盘：用 /mnt（比 / 大）----
+      - name: 释放磁盘并准备编译目录
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+                      /usr/local/share/boost /usr/share/swift /usr/share/sbt \
+                      /usr/share/miniconda /opt/az /usr/local/lib/node_modules 2>/dev/null || true
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/* 2>/dev/null || true
+          sudo mkdir -p "$BUILD_DIR"
+          sudo chown -R "$(id -u):$(id -g)" "$BUILD_DIR"
+          echo "---- 磁盘 ----"; df -h / /mnt
+          avail=$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')
+          # 全新 target 从零编 toolchain + kernel + rootfs + 镜像约 20~25GB
+          if [ "${avail:-0}" -lt 22 ]; then
+            echo "::error::/mnt 仅剩 ${avail}GB，不足 22GB，编译会中途 ENOSPC"
+            exit 1
+          fi
+          echo "BUILD_DIR=$BUILD_DIR（${avail}GB 可用）"
+
+      # ---- 依赖：clang-18 系是 MIPS PE 裸机固件的硬前提 ----
+      - name: 安装编译依赖
+        run: |
+          set -euo pipefail
+          CORE="build-essential gcc-multilib g++-multilib libc6-dev-i386 lib32gcc-s1 \
+            git curl wget ca-certificates rsync unzip bzip2 xz-utils zstd xxd file \
+            patch cpio gawk gettext bison flex autoconf automake libtool pkgconf \
+            python3 python3-pip python3-pyelftools python3-docutils \
+            libncurses-dev libssl-dev libelf-dev zlib1g-dev \
+            cmake ninja-build ccache squashfs-tools device-tree-compiler swig \
+            subversion scons qemu-utils re2c help2man intltool time \
+            libglib2.0-dev libltdl-dev libmpc-dev libmpfr-dev libgmp3-dev \
+            libreadline-dev libpython3-dev libyaml-dev p7zip-full \
+            clang-18 lld-18 llvm-18"
+          EXTRA="ack antlr3 asciidoc ecj fastjar gperf lrzsz msmtp nano uglifyjs upx-ucl xmlto genisoimage"
+
+          APT_OPTS="-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          install_core() {
+            sudo apt-get update -yqq || return 1
+            sudo apt-get install -y --no-install-recommends $APT_OPTS $CORE
+          }
+          if ! install_core; then
+            echo "::warning::默认 apt 源失败，切清华镜像重试"
+            for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+              [ -f "$f" ] || continue
+              sudo sed -i -e 's|http://archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' \
+                            -e 's|http://security.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' "$f"
+            done
+            install_core
+          fi
+          # 部分包在 noble 已改名/移除，缺了不影响编译
+          sudo apt-get install -y --no-install-recommends $APT_OPTS $EXTRA || \
+            echo "::warning::部分可选依赖未安装，继续"
+
+          # 裸机 PE 固件按无版本号命令调用 clang / ld.lld / llvm-objcopy
+          for pair in "clang-18:clang" "ld.lld-18:ld.lld" "llvm-objcopy-18:llvm-objcopy"; do
+            v="${pair%%:*}"; g="${pair##*:}"
+            if ! command -v "$g" >/dev/null 2>&1 && command -v "$v" >/dev/null 2>&1; then
+              sudo ln -sf "$(command -v "$v")" "/usr/local/bin/$g"
+            fi
+            command -v "$g" >/dev/null 2>&1 \
+              || { echo "::error::缺少 $g（PE 裸机固件无法编译）"; exit 1; }
+          done
+          "$(command -v clang)" --version | head -1
+          ld.lld --version | head -1
+
+          # rtl9617c-pon-control（Rust/OMCI）需要 musl aarch64 std
+          if command -v rustup >/dev/null 2>&1; then
+            rustup target add aarch64-unknown-linux-musl
+          else
+            echo "::warning::runner 无 rustup；若 pon-control 走 host cargo，可能编译失败"
+          fi
+
+      # ---- 源码：只取一个提交；随后从树里解析机型属性（唯一真源）----
+      - name: 拉取源码并解析机型
+        id: dev
+        run: |
+          set -euo pipefail
+          REF="${{ inputs.source_ref }}"
+          if [ -z "$REF" ]; then
+            if [ "${GITHUB_REPOSITORY}" = "${SOURCE_REPO}" ]; then
+              REF="${GITHUB_SHA}"
+            else
+              REF="master"
+            fi
+          fi
+          cd "$BUILD_DIR"
+          git init -q
+          git remote add origin "https://github.com/${SOURCE_REPO}.git" 2>/dev/null || \
+            git remote set-url origin "https://github.com/${SOURCE_REPO}.git"
+          git fetch -q --depth=1 origin "$REF" \
+            || { echo "::error::拉取 ${SOURCE_REPO}@${REF} 失败"; exit 1; }
+          git checkout -q FETCH_HEAD
+          HASH=$(git rev-parse HEAD)
+          [ "${#HASH}" -eq 40 ] || { echo "::error::SOURCE_HASH 异常: $HASH"; exit 1; }
+
+          IMA="target/linux/${TARGET}/image/Makefile"
+          dev_attr() {
+            awk -v p="define Device/$1" -v a="$2" '
+              $0 == p        { f = 1; next }
+              f && /^endef/  { f = 0 }
+              f && $1 == a   { sub(/^[^:=]*[:+]?=[ \t]*/, ""); print; exit }
+            ' "$3"
+          }
+
+          PROF="${DEVICE_IN:-${DEFAULT_DEVICE}}"
+          grep -qx "define Device/${PROF}" "$IMA" \
+            || { echo "::error::树里没有 define Device/${PROF}"; exit 1; }
+          DTS=$(dev_attr "$PROF" DEVICE_DTS "$IMA")
+          COMPAT=$(dev_attr "$PROF" SUPPORTED_DEVICES "$IMA")
+          [ -n "$DTS" ] && [ -n "$COMPAT" ] \
+            || { echo "::error::解析 DEVICE_DTS / SUPPORTED_DEVICES 失败"; exit 1; }
+          test -f "target/linux/${TARGET}/dts/${DTS}.dts" \
+            || { echo "::error::缺 dts/${DTS}.dts"; exit 1; }
+
+          {
+            echo "PROFILE=$PROF"
+            echo "DTS=$DTS"
+            echo "COMPAT=$COMPAT"
+            echo "SOURCE_HASH=$HASH"
+            echo "SOURCE_REF=$REF"
+            echo "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_ENV"
+          # artifact 名要在 YAML 里用，env context 读不到 GITHUB_ENV，走 step output
+          echo "profile=${PROF}" >> "$GITHUB_OUTPUT"
+
+          # 顺手把该机型的 DEVICE_PACKAGES 记下来（日志里一眼能看到 FXS / FPGA 差异）
+          echo "DEVICE_PACKAGES: $(dev_attr "$PROF" DEVICE_PACKAGES "$IMA")"
+          echo "source: ${SOURCE_REPO}@${HASH} (ref=${REF}) 机型=${PROF} DTS=${DTS} COMPAT=${COMPAT}"
+
+      - name: 恢复下载缓存
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.BUILD_DIR }}/dl
+          key: dl-tyfza1-${{ github.run_id }}
+          restore-keys: |
+            dl-tyfza1-
+            dl-pt1570-r10-
+
+      - name: 恢复 ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.BUILD_DIR }}/.ccache
+          key: ccache-tyfza1-${{ github.run_id }}
+          restore-keys: |
+            ccache-tyfza1-
+
+      # ---- 板级内核修正：让按键（reset / lights / rfkill）真正可用 ----
+      # 本树 generic/config-6.18 是 "# CONFIG_INPUT is not set"，而 DEFAULT_PACKAGES
+      # 带 kmod-gpio-button-hotplug（DTS 里是 gpio-keys）。没有 INPUT 子系统，
+      # 按键事件永不上报（reset 键连 failsafe 都进不去）。target 的 config-6.18
+      # 覆盖 generic，追加即可，不动 generic。
+      - name: 补齐内核 INPUT 支持
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR"
+          CFG="target/linux/${TARGET}/config-6.18"
+          add() {
+            grep -qx "$1" "$CFG" && return 0
+            sed -i "/^# ${1%%=*} is not set$/d" "$CFG"
+            echo "$1" >> "$CFG"
+            echo "  + $CFG: $1"
+          }
+          add 'CONFIG_INPUT=y'
+          add 'CONFIG_INPUT_EVDEV=y'
+          echo "内核 INPUT 已确认（gpio-button-hotplug 的前置条件）"
+
+      # ---- feeds：沿用已验证的踩坑修补 ----
+      - name: feeds update / install
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR"
+          LOG="$GITHUB_WORKSPACE/step-feeds.log"; : > "$LOG"
+
+          # video feed 在 rtl9617c 上会拽进 qt5/qt6 依赖递归，defconfig 直接报错
+          sed -i 's|^src-git video |#src-git video |' feeds.conf.default
+
+          run_feeds() {
+            ./scripts/feeds update -a
+            # rtl9617c feed 里 PON / PE / WFO / QoS v2 / FTTR 全是 git 子模块，
+            # 不 init 子模块则目录为空，包根本不存在
+            git -C feeds/rtl9617c submodule update --init --recursive --depth 1
+            # openwrt-fttr 的 Kconfig 自依赖会让 defconfig 反复报 recursive dependency
+            FTTR_MK=feeds/rtl9617c/openwrt-fttr/fttr/Makefile
+            if [ -f "$FTTR_MK" ]; then
+              sed -i -e 's|+FTTR_PLATFORM_FIBERHOME_AN4475_G2:kmod-fiberhome-fsl ||g' \
+                     -e 's|+FTTR_PLATFORM_FIBERHOME_AN4475_G2:ip-full ||g' "$FTTR_MK"
+            fi
+            ./scripts/feeds install -a
+          }
+
+          ok=0
+          for i in 1 2 3; do
+            if run_feeds 2>&1 | tee -a "$LOG"; then ok=1; break; fi
+            echo "::warning::feeds 第 $i 次失败，10 秒后重试"
+            sleep 10
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::group::FEEDS 失败，日志尾部"
+            tail -n 40 "$LOG"
+            echo "::endgroup::"
+            echo "::error::feeds update/install 连续失败（多为网络问题）"
+            exit 1
+          fi
+
+          # 子模块齐全性（空目录 = 包不存在 = 镜像缺 LuCI 应用）
+          # 注意 FXS 也是子模块：TYFZA1 四个变体都带 FXS 包
+          for d in rtl9617c-pon-control rtl9617c-pe-offload rtl9617c-wfo rtl9617c-fxs \
+                   luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2; do
+            [ -f "feeds/rtl9617c/$d/Makefile" ] \
+              || { echo "::error::feeds/rtl9617c/$d 为空，子模块没拉下来"; exit 1; }
+          done
+
+          # rpcd exec 插件必须可执行且不能带 CRLF，否则 rpcd 不加载（LuCI 报 404）
+          chmod -R go-w feeds/luci feeds/packages 2>/dev/null || true
+          find feeds/luci -path '*/root/usr/share/rpcd/ucode/*' -type f -exec chmod 0755 {} + 2>/dev/null || true
+          find feeds -path '*/root/usr/libexec/rpcd/*' -type f -print0 2>/dev/null | \
+            while IFS= read -r -d '' f; do
+              [ "$(head -c 2 "$f" 2>/dev/null)" = '#!' ] || continue
+              tr -d '\r' < "$f" > "$f.lf" && cat "$f.lf" > "$f" && rm -f "$f.lf"
+              chmod 0755 "$f"
+            done || true
+          echo "feeds 就绪"
+
+      # ---- 配置：最小配置 → defconfig → 逐项断言 ----
+      - name: 生成并校验 .config
+        env:
+          EXTRA_PKGS: ${{ inputs.extra_packages }}
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR"
+
+          # 失败现场留存：这一步出问题时只有控制台一行错，看不到 defconfig 到底报什么
+          LOGD="$GITHUB_WORKSPACE"
+          : > "$LOGD/defconfig.log"
+          dump_on_error() {
+            rc=$?
+            cp .config "$LOGD/Config-failed.txt" 2>/dev/null || true
+            echo "::group::defconfig 尾部 80 行"
+            tail -n 80 "$LOGD/defconfig.log" 2>/dev/null || true
+            echo "::endgroup::"
+            echo "::error::.config 阶段失败（rc=${rc}），现场见 artifact 里的 Config-failed.txt / defconfig.log"
+          }
+          trap dump_on_error ERR
+
+          # ⚠️ 顺序敏感：先在空 .config 上写 target/profile，再 defconfig。
+          # 先空跑 defconfig 会落到 mediatek/filogic 默认机型，残留 kmod-mac80211
+          # 与平台自带 cfg80211.ko 冲突，镜像打包 Error 1。
+          rm -f .config
+          cat > .config <<EOF
+          CONFIG_TARGET_${TARGET}=y
+          CONFIG_TARGET_${TARGET}_${SUBTARGET}=y
+          CONFIG_TARGET_${TARGET}_${SUBTARGET}_DEVICE_${PROFILE}=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          CONFIG_CCACHE_DIR="${BUILD_DIR}/.ccache"
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_DRIVER_11AC_SUPPORT=y
+          CONFIG_DRIVER_11AX_SUPPORT=y
+          CONFIG_PACKAGE_zoneinfo-core=y
+          CONFIG_PACKAGE_ip-full=y
+          # CONFIG_PACKAGE_ip-tiny is not set
+          # nftables 是变体包：nojson 是 DEFAULT_VARIANT，必须显式切到 json
+          # （nikki-concord 依赖 nftables-json，两者 CONFLICTS）
+          CONFIG_PACKAGE_nftables-json=y
+          # CONFIG_PACKAGE_nftables-nojson is not set
+          EOF
+
+          make defconfig >>"$LOGD/defconfig.log" 2>&1
+
+          grep -qx "CONFIG_TARGET_${TARGET}_${SUBTARGET}_DEVICE_${PROFILE}=y" .config \
+            || { echo "::error::设备 ${PROFILE} 没被选中"; exit 1; }
+
+          # 单个包是否已选中；变体包允许被同组等价符号满足
+          pkg_on() {
+            case "$1" in
+              nftables-json)
+                grep -qx 'CONFIG_PACKAGE_nftables-json=y' .config && return 0
+                grep -qx 'CONFIG_PACKAGE_nftables=y' .config && return 0
+                return 1 ;;
+              dnsmasq-full)
+                grep -qx 'CONFIG_PACKAGE_dnsmasq-full=y' .config && return 0
+                grep -qx 'CONFIG_PACKAGE_dnsmasq=y' .config && return 0
+                return 1 ;;
+              *) grep -qx "CONFIG_PACKAGE_${1}=y" .config ;;
+            esac
+          }
+
+          assert_pkgs() {
+            local list="$1" missing=""
+            for p in $list; do
+              pkg_on "$p" || missing="$missing $p"
+            done
+            echo "$missing"
+          }
+
+          # 依赖集来自 nikki-concord 的官方 depends：内核模块必须与固件同 ABI
+          # 一起编（官方源 kmod 装不上），插件本体一个都不编
+          ALL="$REQUIRED_PKGS $CONCORD_DEPS"
+          ALL="$ALL ${EXTRA_PKGS:-}"
+
+          for p in $ALL; do
+            echo "CONFIG_PACKAGE_${p}=y" >> .config
+          done
+          make defconfig >>"$LOGD/defconfig.log" 2>&1
+
+          # defconfig 会静默丢掉未被 profile 点名的包：补两轮，仍丢就失败
+          for round in 1 2; do
+            MISSING=$(assert_pkgs "$ALL")
+            if [ -z "$MISSING" ]; then break; fi
+            echo "::warning::第 ${round} 轮被 defconfig 丢掉:$MISSING（重新断言）"
+            for p in $MISSING; do
+              sed -i "/^# CONFIG_PACKAGE_${p} is not set$/d; /^CONFIG_PACKAGE_${p}=/d" .config
+              echo "CONFIG_PACKAGE_${p}=y" >> .config
+              # 变体包：nojson 是 DEFAULT_VARIANT，不显式关掉会把 json 顶掉
+              if [ "$p" = "nftables-json" ]; then
+                sed -i '/^CONFIG_PACKAGE_nftables-nojson=y$/d' .config
+                echo '# CONFIG_PACKAGE_nftables-nojson is not set' >> .config
+              fi
+            done
+            make defconfig >>"$LOGD/defconfig.log" 2>&1
+          done
+
+          MISSING=$(assert_pkgs "$ALL")
+          if [ -n "$MISSING" ]; then
+            echo "::error::以下包进不去配置（包名错 / feed 缺 / 依赖冲突）:$MISSING"
+            for p in $MISSING; do
+              PAT="config PACKAGE_${p}\$"
+              K=$(grep -c "$PAT" tmp/.config-package.in 2>/dev/null || true)
+              echo "  - $p: kconfig=${K:-0}"
+            done
+            exit 1
+          fi
+
+          SOFT_MISSING=$(assert_pkgs "$OPTIONAL_PKGS")
+          [ -z "$SOFT_MISSING" ] || echo "::notice::可选包未启用:$SOFT_MISSING"
+
+          # 只要依赖，不要本体：插件被 extra_packages 或 feed 默认带进来就算失败
+          BAD=""
+          for p in $FORBIDDEN_PKGS; do
+            if grep -qx "CONFIG_PACKAGE_${p}=y" .config; then
+              BAD="$BAD $p"
+            fi
+          done
+          if [ -n "$BAD" ]; then
+            echo "::error::固件里混进了明确排除的包:$BAD"
+            echo "  本 workflow 只编 nikki-concord 的依赖，不编 nikki / mihomo / nikki-concord 本体"
+            exit 1
+          fi
+          echo "排除项检查通过（无 nikki / mihomo / nikki-concord 本体）"
+
+          # 设备 DEVICE_PACKAGES 闭包必须全 =y，否则 target/linux/install 阶段装不上
+          # TYFZA1 这里能看出差异：FPGA 变体带 squashfs-tools-unsquashfs，ASIC 不带；
+          # 四个变体都带 FXS 三件套
+          TI=tmp/.targetinfo
+          [ -f "$TI" ] || { echo "::error::缺 $TI，defconfig 没正常跑完"; exit 1; }
+          DEVPKGS=$(awk -v p="DEVICE_${PROFILE}" '
+            $0 == "Target-Profile: " p { f = 1; next }
+            f && /^Target-Profile:/ { f = 0 }
+            f && /^Target-Profile-Packages:/ { sub(/^Target-Profile-Packages:[ \t]*/, ""); print; exit }
+          ' "$TI")
+          [ -n "$DEVPKGS" ] || { echo "::error::$TI 里查不到 DEVICE_${PROFILE} 的包集"; exit 1; }
+
+          DEVMISS=""
+          for p in $DEVPKGS; do
+            if [ "${p:0:1}" = "-" ]; then
+              continue
+            fi
+            p=${p%%:*}
+            grep -qx "CONFIG_PACKAGE_${p}=y" .config || DEVMISS="$DEVMISS $p"
+          done
+          if [ -n "$DEVMISS" ]; then
+            echo "::error::设备默认包没被选中，镜像打包必失败:$DEVMISS"
+            exit 1
+          fi
+          echo "设备默认包闭包 OK：$(echo $DEVPKGS | wc -w) 项"
+
+          # qos v1 与 qos-v2 CONFLICTS，同时选会让镜像组装冲突
+          if grep -qx 'CONFIG_PACKAGE_luci-app-rtl9617c-qos=y' .config; then
+            echo "::error::luci-app-rtl9617c-qos(v1) 与 qos-v2 CONFLICTS，不能同时选"
+            exit 1
+          fi
+          # wpad 变体互斥：设备 profile 已点名 wpad-mbedtls，别再叠 wpad-openssl
+          if grep -qx 'CONFIG_PACKAGE_wpad-openssl=y' .config && \
+             grep -qx 'CONFIG_PACKAGE_wpad-mbedtls=y' .config; then
+            echo "::error::wpad-mbedtls 与 wpad-openssl 同时选中，镜像组装会冲突"
+            exit 1
+          fi
+
+          cp .config "$GITHUB_WORKSPACE/Config-final.txt"
+          echo "---- 关键包 ----"
+          grep -E '^CONFIG_PACKAGE_(luci|uhttpd|firewall4|dnsmasq|rtl9617c|kmod-rtl9617c|kmod-rtw89|wpad|luci-app-rtl9617c)[a-z0-9-]*=' .config | sort || true
+
+      - name: 上传 .config（test_only）
+        if: ${{ inputs.test_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tyfza1-${{ steps.dev.outputs.profile }}-config-${{ github.run_number }}
+          path: Config-final.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      # ---- 下载源码包：网络抖动的坑提前踩掉 ----
+      - name: 预下载源码包
+        if: ${{ !inputs.test_only }}
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR"
+          for i in 1 2 3; do
+            if make -j"$(nproc)" download > "$GITHUB_WORKSPACE/download.log" 2>&1; then
+              echo "下载完成"; exit 0
+            fi
+            echo "::warning::download 第 $i 次失败，20 秒后重试"
+            tail -n 20 "$GITHUB_WORKSPACE/download.log" || true
+            sleep 20
+          done
+          echo "::error::源码包下载连续失败"
+          exit 1
+
+      # ---- 编译 ----
+      - name: 编译固件
+        if: ${{ !inputs.test_only }}
+        run: |
+          set -o pipefail
+          cd "$BUILD_DIR"
+          LOG="$GITHUB_WORKSPACE/build.log"; : > "$LOG"
+          # 16GB runner 按可用内存给 -j，避免 kernel/llvm 阶段被 OOM Killed
+          MEM_JOBS=$(awk -v p="$(nproc)" '/^MemAvailable:/{m=int($2/2097152)+1}
+            END{n=(m<p?m:p); if(n<1)n=1; print n}' /proc/meminfo)
+          echo "make -j${MEM_JOBS}（nproc=$(nproc)）"
+
+          if make -j"$MEM_JOBS" 2>&1 | tee -a "$LOG"; then
+            echo "PARALLEL_BUILD_OK=True"
+          else
+            echo "::warning::并行编译失败，改用 -j1 V=s 重跑抓真实错误"
+            if ! make -j1 V=s 2>&1 | tee -a "$LOG"; then
+              echo "::group::编译失败 —— 日志尾部 150 行"
+              tail -n 150 "$LOG"
+              echo "::endgroup::"
+              echo "::group::疑似错误行"
+              grep -nE 'ERROR:|error:|\*\*\* .*Error [0-9]+|No space left|Killed|undefined reference|unable to select packages|No such file' \
+                "$LOG" | tail -n 40 || true
+              echo "::endgroup::"
+              echo "::error::编译失败，完整日志见 artifact tyfza1-build-log"
+              exit 1
+            fi
+            echo "SERIAL_BUILD_OK=True"
+          fi
+          echo "===== ${OUT_DIR} ====="
+          ls -lah "$OUT_DIR" || true
+
+      # ---- 产物 + 镜像内容校验 ----
+      - name: 收集并校验产物
+        if: ${{ !inputs.test_only }}
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR"
+          mkdir -p "$GITHUB_WORKSPACE/artifact"
+
+          SRC=$(ls -1 "$OUT_DIR"/*"${PROFILE}"*sysupgrade.itb 2>/dev/null | head -1 || true)
+          [ -n "$SRC" ] || { echo "::error::没有生成 ${PROFILE} 的 sysupgrade.itb"; exit 1; }
+
+          # 别把别的机型的镜像混发：文件名里必须带本 profile，且不能是 2p5g/4ge 混淆
+          case "$(basename "$SRC")" in
+            *"${PROFILE}"*) : ;;
+            *) echo "::error::产物文件名与 ${PROFILE} 不符: $(basename "$SRC")"; exit 1 ;;
+          esac
+
+          # FIT 头必须是 d00dfeed，不是 FIT 的镜像刷进去必砖
+          magic=$(xxd -p -l 4 "$SRC")
+          [ "$magic" = "d00dfeed" ] || { echo "::error::镜像不是 FIT（magic=$magic）"; exit 1; }
+          size=$(stat -c %s "$SRC")
+          [ "$size" -gt 8000000 ] || { echo "::error::镜像仅 $size 字节，明显不完整"; exit 1; }
+
+          ITB_NAME="tyfza1-${PROFILE}-sysupgrade.itb"
+          cp -v "$SRC" "$GITHUB_WORKSPACE/artifact/${ITB_NAME}"
+          echo "ITB_NAME=${ITB_NAME}" >> "$GITHUB_ENV"
+
+          # 恢复固件：打开 CONFIG_TARGET_ROOTFS_INITRAMFS=y 时才有，有就一起带上
+          rec=$(ls -1 "$OUT_DIR"/*"${PROFILE}"*recovery.itb 2>/dev/null | head -1 || true)
+          if [ -n "$rec" ]; then
+            cp -v "$rec" "$GITHUB_WORKSPACE/artifact/tyfza1-${PROFILE}-initramfs-recovery.itb"
+          fi
+
+          # rootfs 抽查：板型注册、LuCI、WiFi 固件、FXS、apk 源
+          ROOT=$(ls -d build_dir/target-aarch64_cortex-a53_musl/root-${TARGET} 2>/dev/null | head -1 || true)
+          if [ -n "$ROOT" ]; then
+            for f in etc/board.d/01_leds etc/board.d/02_network; do
+              grep -q "${COMPAT}" "$ROOT/$f" \
+                || { echo "::error::镜像 $f 未注册 ${COMPAT}"; exit 1; }
+            done
+            [ -d "$ROOT/www/luci-static" ] \
+              || { echo "::error::镜像没有 LuCI 前端"; exit 1; }
+            [ -f "$ROOT/etc/apk/repositories.d/distfeeds.list" ] \
+              || echo "::warning::镜像缺 apk distfeeds.list，装包会失败"
+            n_keys=$(ls "$ROOT"/etc/apk/keys/*.pem 2>/dev/null | wc -l)
+            [ "$n_keys" -ge 1 ] \
+              || echo "::warning::镜像无 apk 公钥（openwrt-keyring 未装？装包会被签名拦下）"
+            if [ -d "$ROOT/lib/firmware/rtw89" ] && [ -n "$(ls -A "$ROOT"/lib/firmware/rtw89 2>/dev/null)" ]; then
+              echo "  OK   rtw89 AP 固件: $(ls "$ROOT/lib/firmware/rtw89" | tr '\n' ' ')"
+            else
+              echo "::warning::镜像 /lib/firmware/rtw89 为空，WiFi 起不来"
+            fi
+            [ -s "$ROOT/usr/share/ucode/rtl9617c/qos_v2.uc" ] \
+              || echo "::warning::未见 qos_v2.uc，QoS v2 可能未编入"
+            # TYFZA1 带 FXS：驱动与工具应在 rootfs 里
+            [ -e "$ROOT/usr/sbin/fxs_tool" ] || [ -e "$ROOT/usr/bin/fxs_tool" ] \
+              || echo "::warning::未见 FXS 工具（TYFZA1 的语音口可能不可用）"
+            echo "rootfs 抽查通过（apk 公钥 ${n_keys} 个）"
+          else
+            echo "::warning::找不到 rootfs 目录，跳过镜像内容抽查"
+          fi
+
+          # 内核 INPUT 断言：按键能否上报（软失败，只提示）
+          KCFG=$(ls build_dir/target-aarch64_cortex-a53_musl/linux-*/linux-*/.config 2>/dev/null | head -1 || true)
+          if [ -n "$KCFG" ]; then
+            if grep -qx 'CONFIG_INPUT=y' "$KCFG"; then
+              echo "  OK   kernel CONFIG_INPUT=y（reset/指示灯/WiFi 按键可用）"
+            else
+              echo "::warning::kernel 未开 CONFIG_INPUT，物理按键不会上报事件"
+            fi
+          fi
+
+          ( cd "$GITHUB_WORKSPACE/artifact" && sha256sum *.itb > sha256sums.txt && cat sha256sums.txt )
+          echo "FW_SHA256=$(awk '{print $1}' "$GITHUB_WORKSPACE/artifact/sha256sums.txt" | head -1)" >> "$GITHUB_ENV"
+
+      - name: 上传固件
+        if: ${{ !inputs.test_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tyfza1-${{ steps.dev.outputs.profile }}-firmware-${{ github.run_number }}
+          path: artifact/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 上传构建日志
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tyfza1-build-log-${{ github.run_number }}
+          path: |
+            build.log
+            step-feeds.log
+            download.log
+            defconfig.log
+            Config-final.txt
+            Config-failed.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+      # Release 说明用文件生成：${{ env.X }} 读不到 GITHUB_ENV 里运行时写入的值
+      - name: 生成 Release 说明
+        id: tag
+        if: ${{ !inputs.test_only }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.release_tag }}"
+          [ -n "$TAG" ] || TAG="tyfza1-${PROFILE}-$(date -u +%Y%m%d-%H%M)"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          cat > "$GITHUB_WORKSPACE/release-body.md" <<EOF
+          TYFZA1（Tianyi / RTL9617C Taurus）ImmortalWrt 固件 — ${PROFILE}
+
+          - 固件：\`${ITB_NAME}\`
+          - SHA256：\`${FW_SHA256}\`
+          - 源码：\`${SOURCE_REPO}@${SOURCE_HASH}\`（ref \`${SOURCE_REF}\`）
+          - Profile：\`${PROFILE}\` / DTS \`${DTS}\` / compatible \`${COMPAT}\`
+          - 内核 INPUT：已补 \`CONFIG_INPUT\`/\`CONFIG_INPUT_EVDEV\`，物理按键可用
+          - 内建依赖（照 user-7392/nikki-concord 的 depends 声明，不含插件本体）：
+            \`${CONCORD_DEPS}\`
+          - 未编入：nikki / mihomo / nikki-concord 本体。
+            装插件：\`apk add luci-app-nikki-concord\`（依赖已齐）
+
+          刷机前确认机型：\`cat /tmp/sysinfo/board_name\` 应为 \`${COMPAT}\`。
+          FPGA 与 ASIC 是两种硬件（2.5G/4GE 亦分开），刷错机型不会启动。
+          本固件为 apk 包管理（ImmortalWrt 25.12 基线），装包用 \`apk add\`。
+          云编译未做实机验证，请先在 U-Boot Web Failsafe / 原厂后台备份 factory 再刷。
+          EOF
+          echo "Release: ${TAG}"
+
+      - name: 发布 Release
+        if: ${{ !inputs.test_only && inputs.create_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: ${{ steps.tag.outputs.tag }}
+          body_path: release-body.md
+          fail_on_unmatched_files: true
+          files: artifact/*
