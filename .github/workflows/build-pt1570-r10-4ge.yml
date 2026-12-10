@@ -21,6 +21,9 @@
 #   - 保留原 workflow 已验证的硬前提：clang-18/ld.lld-18、rustup musl std、
 #     /mnt 大磁盘、feeds 子模块、video feed 关闭、fttr Kconfig 修复、
 #     dl/ccache 缓存、defconfig 后逐项断言、失败 -j1 V=s 复跑
+#   - 代理类插件的依赖按 user-7392/nikki-concord 的官方声明（pack.py depends）
+#     原样编入并硬断言；插件本体（nikki / mihomo / nikki-concord）一律不编，
+#     .config 里若被任何来源带进来就立刻失败（FORBIDDEN_PKGS）
 #
 # 触发：Actions → Run workflow；或推送 pt1570-r10-4ge-* 标签
 # =============================================================================
@@ -41,15 +44,10 @@ on:
         default: false
         type: boolean
       extra_packages:
-        description: '额外编进固件的包，空格分隔（如 nikki luci-app-nikki ip-full）'
+        description: '额外编进固件的包，空格分隔（如 passwall2 luci-app-passwall2 ipset）'
         required: false
         default: ''
         type: string
-      with_nikki:
-        description: '加 OpenWrt-nikki 源并把 nikki 编进固件'
-        required: false
-        default: false
-        type: boolean
       create_release:
         description: '编译成功后发布 GitHub Release'
         required: false
@@ -80,7 +78,17 @@ env:
   SOURCE_REPO: ccee22/rtl9617c-immortalwrt
   BUILD_DIR: /mnt/build_wrt
   OUT_DIR: bin/targets/rtl9617c/generic
-  NIKKI_FEED: 'src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git;main'
+  # 代理类插件的依赖集：逐字照抄 user-7392/nikki-concord 的 pack.py depends。
+  # 只编依赖，不编插件本体 —— 之后 apk add luci-app-nikki-concord 即可直接跑。
+  # busybox 恒随镜像，不参与断言（见下方说明）。
+  CONCORD_DEPS: >-
+    luci-base rpcd-mod-ucode ucode-mod-uci
+    ca-bundle curl yq ip-full jsonfilter firewall4 nftables-json
+    kmod-inet-diag kmod-nft-socket kmod-nft-tproxy kmod-tun kmod-dummy
+  # 明确不要的包：任何一项出现在 .config 里就地失败
+  FORBIDDEN_PKGS: >-
+    nikki luci-app-nikki nikki-concord luci-app-nikki-concord
+    mihomo luci-app-mihomo mihomo-meta luci-app-mihomo-meta
   # 缺任何一个就地失败：少 LuCI = 打不开后台；少 PON 包 = 不能拨号
   REQUIRED_PKGS: >-
     luci luci-app-firewall uhttpd uhttpd-mod-ubus firewall4 dnsmasq tc-tiny
@@ -89,12 +97,11 @@ env:
     kmod-gpio-button-hotplug zoneinfo-asia
   # 有则更好，缺了只告警（包名随上游变动，不阻塞出包）
   OPTIONAL_PKGS: >-
-    luci-ssl kmod-nft-fullcone kmod-tun ip-full block-mount
-    kmod-inet-diag kmod-netlink-diag kmod-nft-tproxy kmod-nft-socket kmod-dummy
+    luci-ssl kmod-nft-fullcone block-mount kmod-netlink-diag
     kmod-ipt-core kmod-ipt-nat kmod-ipt-extra kmod-ipt-tproxy kmod-ipt-ipset
     luci-i18n-rtl9617c-pon-zh-cn luci-i18n-rtl9617c-pe-zh-cn
     luci-i18n-rtl9617c-qos-v2-zh-cn luci-i18n-package-manager-zh-cn
-    iperf3 ethtool curl htop mtr socat conntrack-tools
+    iperf3 ethtool htop mtr socat conntrack-tools
     tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn
   FORCE_UNSAFE_CONFIGURE: '1'
   DEBIAN_FRONTEND: noninteractive
@@ -307,8 +314,6 @@ jobs:
 
       # ---- feeds：沿用原 workflow 的全部踩坑修补 ----
       - name: feeds update / install
-        env:
-          WITH_NIKKI: ${{ inputs.with_nikki }}
         run: |
           set -euo pipefail
           cd "$BUILD_DIR"
@@ -345,13 +350,6 @@ jobs:
             exit 1
           fi
 
-          if [ "${WITH_NIKKI:-false}" = "true" ]; then
-            grep -q '^src-git nikki ' feeds.conf.default || printf '\n%s\n' "$NIKKI_FEED" >> feeds.conf.default
-            ./scripts/feeds update nikki
-            ./scripts/feeds install nikki luci-app-nikki || \
-              echo "::warning::nikki 包名未全部解析到，后面靠 .config 断言兜底"
-          fi
-
           # 子模块齐全性（空目录 = 包不存在 = 镜像缺 LuCI 应用）
           for d in rtl9617c-pon-control rtl9617c-pe-offload rtl9617c-wfo \
                    luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2; do
@@ -374,7 +372,6 @@ jobs:
       - name: 生成并校验 .config
         env:
           EXTRA_PKGS: ${{ inputs.extra_packages }}
-          WITH_NIKKI: ${{ inputs.with_nikki }}
         run: |
           set -euo pipefail
           cd "$BUILD_DIR"
@@ -396,6 +393,10 @@ jobs:
           CONFIG_PACKAGE_zoneinfo-core=y
           CONFIG_PACKAGE_ip-full=y
           # CONFIG_PACKAGE_ip-tiny is not set
+          # nftables 是变体包：nojson 是 DEFAULT_VARIANT，必须显式切到 json
+          # （nikki-concord 依赖 nftables-json，两者 CONFLICTS）
+          CONFIG_PACKAGE_nftables-json=y
+          # CONFIG_PACKAGE_nftables-nojson is not set
           EOF
 
           make defconfig >/dev/null
@@ -403,18 +404,28 @@ jobs:
           grep -qx "CONFIG_TARGET_${TARGET}_${SUBTARGET}_DEVICE_${PROFILE}=y" .config \
             || { echo "::error::设备 ${PROFILE} 没被选中"; exit 1; }
 
+          # 单个包是否已选中；变体包（nftables-json）允许被等价符号满足
+          pkg_on() {
+            case "$1" in
+              nftables-json)
+                grep -qx 'CONFIG_PACKAGE_nftables-json=y' .config && return 0
+                grep -qx 'CONFIG_PACKAGE_nftables=y' .config && return 0
+                return 1 ;;
+              *) grep -qx "CONFIG_PACKAGE_${1}=y" .config ;;
+            esac
+          }
+
           assert_pkgs() {
             local list="$1" missing=""
             for p in $list; do
-              grep -qx "CONFIG_PACKAGE_${p}=y" .config || missing="$missing $p"
+              pkg_on "$p" || missing="$missing $p"
             done
             echo "$missing"
           }
 
-          ALL="$REQUIRED_PKGS"
-          if [ "${WITH_NIKKI:-false}" = "true" ]; then
-            ALL="$ALL nikki luci-app-nikki"
-          fi
+          # 依赖集来自 nikki-concord 的官方 depends：内核模块必须与固件同 ABI
+          # 一起编（官方源 kmod 装不上），插件本体一个都不编
+          ALL="$REQUIRED_PKGS $CONCORD_DEPS"
           ALL="$ALL ${EXTRA_PKGS:-}"
 
           for p in $ALL; do
@@ -425,11 +436,16 @@ jobs:
           # defconfig 会静默丢掉未被 profile 点名的包：补两轮，仍丢就失败
           for round in 1 2; do
             MISSING=$(assert_pkgs "$ALL")
-            [ -z "$MISSING" ] && break
+            if [ -z "$MISSING" ]; then break; fi
             echo "::warning::第 ${round} 轮被 defconfig 丢掉:$MISSING（重新断言）"
             for p in $MISSING; do
               sed -i "/^# CONFIG_PACKAGE_${p} is not set$/d; /^CONFIG_PACKAGE_${p}=/d" .config
               echo "CONFIG_PACKAGE_${p}=y" >> .config
+              # 变体包：nojson 是 DEFAULT_VARIANT，不显式关掉会把 json 顶掉
+              if [ "$p" = "nftables-json" ]; then
+                sed -i '/^CONFIG_PACKAGE_nftables-nojson=y$/d' .config
+                echo '# CONFIG_PACKAGE_nftables-nojson is not set' >> .config
+              fi
             done
             make defconfig >/dev/null
           done
@@ -447,6 +463,20 @@ jobs:
 
           SOFT_MISSING=$(assert_pkgs "$OPTIONAL_PKGS")
           [ -z "$SOFT_MISSING" ] || echo "::notice::可选包未启用:$SOFT_MISSING"
+
+          # 只要依赖，不要本体：插件被 extra_packages 或 feed 默认带进来就算失败
+          BAD=""
+          for p in $FORBIDDEN_PKGS; do
+            if grep -qx "CONFIG_PACKAGE_${p}=y" .config; then
+              BAD="$BAD $p"
+            fi
+          done
+          if [ -n "$BAD" ]; then
+            echo "::error::固件里混进了明确排除的包:$BAD"
+            echo "  本 workflow 只编 nikki-concord 的依赖，不编 nikki / mihomo / nikki-concord 本体"
+            exit 1
+          fi
+          echo "排除项检查通过（无 nikki / mihomo / nikki-concord 本体）"
 
           # 设备 DEVICE_PACKAGES 闭包必须全 =y，否则 target/linux/install 阶段装不上
           TI=tmp/.targetinfo
@@ -657,6 +687,9 @@ jobs:
             - 源码：`${{ env.SOURCE_REPO }}@${{ env.SOURCE_HASH }}`
             - Profile：`${{ env.PROFILE }}` / DTS `${{ env.DTS }}` / compatible `${{ env.COMPAT }}`
             - 构建时间：${{ env.BUILD_DATE }}
+            - 内建依赖（照 user-7392/nikki-concord 的 depends 声明，不含插件本体）：`${{ env.CONCORD_DEPS }}`
+              未编入：nikki / mihomo / nikki-concord 本体。装插件：
+              `apk add luci-app-nikki-concord`（依赖已齐，pkg 源里直接装即可）
 
             刷机前确认：`cat /tmp/sysinfo/board_name` 应为 `youhua,pt1570-r10-4ge`。
             本固件为 apk 包管理（ImmortalWrt 25.12 基线），装包用 `apk add`。
