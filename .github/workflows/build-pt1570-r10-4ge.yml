@@ -90,8 +90,10 @@ env:
     nikki luci-app-nikki nikki-concord luci-app-nikki-concord
     mihomo luci-app-mihomo mihomo-meta luci-app-mihomo-meta
   # 缺任何一个就地失败：少 LuCI = 打不开后台；少 PON 包 = 不能拨号
+  # 注意 dnsmasq：本树 include/target.mk 的 DEFAULT_PACKAGES.router 是 dnsmasq-full，
+  # 与 dnsmasq(nodhcpv6) 属同一变体组、PROVIDES 相同互相顶，只能选 full
   REQUIRED_PKGS: >-
-    luci luci-app-firewall uhttpd uhttpd-mod-ubus firewall4 dnsmasq tc-tiny
+    luci luci-app-firewall uhttpd uhttpd-mod-ubus firewall4 dnsmasq-full tc-tiny
     luci-theme-argon luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn
     luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2
     kmod-gpio-button-hotplug zoneinfo-asia
@@ -418,12 +420,16 @@ jobs:
           grep -qx "CONFIG_TARGET_${TARGET}_${SUBTARGET}_DEVICE_${PROFILE}=y" .config \
             || { echo "::error::设备 ${PROFILE} 没被选中"; exit 1; }
 
-          # 单个包是否已选中；变体包（nftables-json）允许被等价符号满足
+          # 单个包是否已选中；变体包允许被同组等价符号满足
           pkg_on() {
             case "$1" in
               nftables-json)
                 grep -qx 'CONFIG_PACKAGE_nftables-json=y' .config && return 0
                 grep -qx 'CONFIG_PACKAGE_nftables=y' .config && return 0
+                return 1 ;;
+              dnsmasq-full)
+                grep -qx 'CONFIG_PACKAGE_dnsmasq-full=y' .config && return 0
+                grep -qx 'CONFIG_PACKAGE_dnsmasq=y' .config && return 0
                 return 1 ;;
               *) grep -qx "CONFIG_PACKAGE_${1}=y" .config ;;
             esac
