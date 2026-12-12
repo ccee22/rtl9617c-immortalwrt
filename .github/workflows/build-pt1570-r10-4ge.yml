@@ -21,9 +21,8 @@
 #   - 保留原 workflow 已验证的硬前提：clang-18/ld.lld-18、rustup musl std、
 #     /mnt 大磁盘、feeds 子模块、video feed 关闭、fttr Kconfig 修复、
 #     dl/ccache 缓存、defconfig 后逐项断言、失败 -j1 V=s 复跑
-#   - 代理类插件的依赖按 user-7392/nikki-concord 的官方声明（pack.py depends）
-#     原样编入并硬断言；插件本体（nikki / mihomo / nikki-concord）一律不编，
-#     .config 里若被任何来源带进来就立刻失败（FORBIDDEN_PKGS）
+#   - 透明代理预装 honk（honk + luci-app-honk，内核开 CONFIG_DEBUG_INFO_BTF），
+#     本体与依赖全部编进固件并逐项硬断言
 #
 # 触发：Actions → Run workflow；或推送 pt1570-r10-4ge-* 标签
 # =============================================================================
@@ -78,17 +77,15 @@ env:
   SOURCE_REPO: ccee22/rtl9617c-immortalwrt
   BUILD_DIR: /mnt/build_wrt
   OUT_DIR: bin/targets/rtl9617c/generic
-  # 代理类插件的依赖集：逐字照抄 user-7392/nikki-concord 的 pack.py depends。
-  # 只编依赖，不编插件本体 —— 之后 apk add luci-app-nikki-concord 即可直接跑。
-  # busybox 恒随镜像，不参与断言（见下方说明）。
-  CONCORD_DEPS: >-
-    luci-base rpcd-mod-ucode ucode-mod-uci
-    ca-bundle curl yq ip-full jsonfilter firewall4 nftables-json
-    kmod-inet-diag kmod-nft-socket kmod-nft-tproxy kmod-tun kmod-dummy
-  # 明确不要的包：任何一项出现在 .config 里就地失败
-  FORBIDDEN_PKGS: >-
-    nikki luci-app-nikki nikki-concord luci-app-nikki-concord
-    mihomo luci-app-mihomo mihomo-meta luci-app-mihomo-meta
+  # honk（eBPF 透明代理）预装：本体 + LuCI + 运行期依赖，全部写进固件并逐项断言。
+  # 依赖照 honk / luci-app-honk 的 DEPENDS 逐条展开；kmod 必须与内核同 ABI
+  # 一起编，官方源的 kmod 和自编内核版本对不上，装不上。
+  HONK_PKGS: >-
+    honk luci-app-honk
+  HONK_DEPS: >-
+    ca-bundle ip-full ubus jsonfilter jshn sqlite3-cli usign coreutils-stat
+    v2ray-geoip v2ray-geosite rpcd cgi-io curl ucode-mod-socket
+    kmod-sched-core kmod-sched-bpf kmod-veth kmod-nft-queue
   # 缺任何一个就地失败：少 LuCI = 打不开后台；少 PON 包 = 不能拨号
   # 注意 dnsmasq：本树 include/target.mk 的 DEFAULT_PACKAGES.router 是 dnsmasq-full，
   # 与 dnsmasq(nodhcpv6) 属同一变体组、PROVIDES 相同互相顶，只能选 full
@@ -156,7 +153,7 @@ jobs:
           chk "grep -q '${COMPAT}' target/linux/${TARGET}/base-files/etc/board.d/01_leds" \
               "board.d/01_leds 已注册 ${COMPAT}"
 
-          for f in packages luci routing rtl9617c rtl9617c_toys; do
+          for f in packages luci routing rtl9617c rtl9617c_toys honk; do
             chk "grep -qE '^src-git[[:space:]]+${f}[[:space:]]' feeds.conf.default" "feed: ${f}"
           done
           chk "test -f package/luci-theme-smartisan/Makefile" \
@@ -191,8 +188,9 @@ jobs:
           echo "---- 磁盘 ----"; df -h / /mnt
           avail=$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')
           # 全新 target 从零编 toolchain + kernel + rootfs + 镜像约 20~25GB
-          if [ "${avail:-0}" -lt 22 ]; then
-            echo "::error::/mnt 仅剩 ${avail}GB，不足 22GB，编译会中途 ENOSPC"
+          # 开了 DEBUG_INFO_BTF 之后 kernel/build_dir 明显变大，阈值抬到 26GB
+          if [ "${avail:-0}" -lt 26 ]; then
+            echo "::error::/mnt 仅剩 ${avail}GB，不足 26GB（含 BTF 调试信息），编译会中途 ENOSPC"
             exit 1
           fi
           echo "BUILD_DIR=$BUILD_DIR（${avail}GB 可用）"
@@ -370,6 +368,12 @@ jobs:
               || { echo "::error::package/feeds/rtl9617c_toys/$d 缺失（feed 没 update/install 上）"; exit 1; }
           done
 
+          # honk feed：本体和 LuCI 界面都必须在，否则固件里没有透明代理
+          for d in honk luci-app-honk; do
+            [ -f "package/feeds/honk/$d/Makefile" ] \
+              || { echo "::error::package/feeds/honk/$d 缺失（honk feed 没 update/install 上）"; exit 1; }
+          done
+
           # rpcd exec 插件必须可执行且不能带 CRLF，否则 rpcd 不加载（LuCI 报 404）
           chmod -R go-w feeds/luci feeds/packages 2>/dev/null || true
           find feeds/luci -path '*/root/usr/share/rpcd/ucode/*' -type f -exec chmod 0755 {} + 2>/dev/null || true
@@ -417,10 +421,14 @@ jobs:
           CONFIG_DRIVER_11AC_SUPPORT=y
           CONFIG_DRIVER_11AX_SUPPORT=y
           CONFIG_PACKAGE_zoneinfo-core=y
+          # honk 的 CO-RE eBPF 核心必须有内核 BTF；KERNEL_DEBUG_INFO 在
+          # !SMALL_FLASH 时默认已开，这里只补 BTF（会 select DWARVES = 编 pahole）
+          CONFIG_KERNEL_DEBUG_INFO=y
+          CONFIG_KERNEL_DEBUG_INFO_BTF=y
           CONFIG_PACKAGE_ip-full=y
           # CONFIG_PACKAGE_ip-tiny is not set
           # nftables 是变体包：nojson 是 DEFAULT_VARIANT，必须显式切到 json
-          # （nikki-concord 依赖 nftables-json，两者 CONFLICTS）
+          # （nftables-json 与 nftables-nojson CONFLICTS，只能留一个）
           CONFIG_PACKAGE_nftables-json=y
           # CONFIG_PACKAGE_nftables-nojson is not set
           EOF
@@ -429,6 +437,10 @@ jobs:
 
           grep -qx "CONFIG_TARGET_${TARGET}_${SUBTARGET}_DEVICE_${PROFILE}=y" .config \
             || { echo "::error::设备 ${PROFILE} 没被选中"; exit 1; }
+
+          # BTF 是 honk 的硬前提，defconfig 若把它丢了直接失败
+          grep -qx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config \
+            || { echo "::error::CONFIG_KERNEL_DEBUG_INFO_BTF 没进 .config，honk 起不来"; exit 1; }
 
           # 单个包是否已选中；变体包允许被同组等价符号满足
           pkg_on() {
@@ -453,9 +465,8 @@ jobs:
             echo "$missing"
           }
 
-          # 依赖集来自 nikki-concord 的官方 depends：内核模块必须与固件同 ABI
-          # 一起编（官方源 kmod 装不上），插件本体一个都不编
-          ALL="$REQUIRED_PKGS $CONCORD_DEPS"
+          # honk 本体 + LuCI + 依赖：kmod 必须与固件同 ABI 一起编
+          ALL="$REQUIRED_PKGS $HONK_PKGS $HONK_DEPS"
           ALL="$ALL ${EXTRA_PKGS:-}"
 
           for p in $ALL; do
@@ -493,20 +504,6 @@ jobs:
 
           SOFT_MISSING=$(assert_pkgs "$OPTIONAL_PKGS")
           [ -z "$SOFT_MISSING" ] || echo "::notice::可选包未启用:$SOFT_MISSING"
-
-          # 只要依赖，不要本体：插件被 extra_packages 或 feed 默认带进来就算失败
-          BAD=""
-          for p in $FORBIDDEN_PKGS; do
-            if grep -qx "CONFIG_PACKAGE_${p}=y" .config; then
-              BAD="$BAD $p"
-            fi
-          done
-          if [ -n "$BAD" ]; then
-            echo "::error::固件里混进了明确排除的包:$BAD"
-            echo "  本 workflow 只编 nikki-concord 的依赖，不编 nikki / mihomo / nikki-concord 本体"
-            exit 1
-          fi
-          echo "排除项检查通过（无 nikki / mihomo / nikki-concord 本体）"
 
           # 设备 DEVICE_PACKAGES 闭包必须全 =y，否则 target/linux/install 阶段装不上
           TI=tmp/.targetinfo
@@ -651,6 +648,16 @@ jobs:
             fi
             [ -s "$ROOT/usr/share/ucode/rtl9617c/qos_v2.uc" ] \
               || echo "::warning::未见 qos_v2.uc，QoS v2 可能未编入"
+            # honk 预装校验：核心、init 脚本、Doona 面板
+            [ -x "$ROOT/usr/bin/honk-core" ] \
+              || { echo "::error::镜像缺 /usr/bin/honk-core，honk 没编进去"; exit 1; }
+            [ -f "$ROOT/etc/init.d/honk" ] \
+              || echo "::warning::镜像缺 /etc/init.d/honk"
+            [ -d "$ROOT/usr/share/doona" ] \
+              || echo "::warning::镜像缺 Doona 面板 /usr/share/doona"
+            [ -f "$ROOT/usr/libexec/rpcd/honk" ] \
+              || echo "::warning::镜像缺 rpcd 后端 /usr/libexec/rpcd/honk"
+            echo "  OK   honk: $([ -x "$ROOT/usr/bin/honk-core" ] && du -h "$ROOT/usr/bin/honk-core" | cut -f1) core"
             echo "rootfs 抽查通过（apk 公钥 ${n_keys} 个）"
           else
             echo "::warning::找不到 rootfs 目录，跳过镜像内容抽查"
@@ -664,6 +671,15 @@ jobs:
             else
               echo "::warning::kernel 未开 CONFIG_INPUT，物理按键不会上报事件"
             fi
+            # honk 系统检查的内核项：BTF 是硬前提，其余缺了核心会拒绝启动
+            for sym in CONFIG_DEBUG_INFO_BTF CONFIG_BPF_SYSCALL CONFIG_CGROUP_BPF \
+                       CONFIG_NET_CLS_ACT CONFIG_NET_XGRESS CONFIG_NFT_QUEUE; do
+              if grep -qE "^$sym=(y|m)$" "$KCFG"; then
+                echo "  OK   kernel $sym"
+              else
+                echo "::warning::kernel 缺 $sym（honk 启动会报 kernel_requirements_unmet）"
+              fi
+            done
           fi
 
           ( cd "$GITHUB_WORKSPACE/artifact" && sha256sum *.itb > sha256sums.txt && cat sha256sums.txt )
@@ -719,9 +735,9 @@ jobs:
             - 源码：`${{ env.SOURCE_REPO }}@${{ env.SOURCE_HASH }}`
             - Profile：`${{ env.PROFILE }}` / DTS `${{ env.DTS }}` / compatible `${{ env.COMPAT }}`
             - 构建时间：${{ env.BUILD_DATE }}
-            - 内建依赖（照 user-7392/nikki-concord 的 depends 声明，不含插件本体）：`${{ env.CONCORD_DEPS }}`
-              未编入：nikki / mihomo / nikki-concord 本体。装插件：
-              `apk add luci-app-nikki-concord`（依赖已齐，pkg 源里直接装即可）
+            - 透明代理：已预装 `honk` + `luci-app-honk`（eBPF/CO-RE，内核 BTF 已随固件编入）
+              依赖：`${{ env.HONK_DEPS }}`
+              首次使用：「服务 → Honk」→ 保存引导选项 → 创建管理员 → 运行系统检查 → 启动
 
             刷机前确认：`cat /tmp/sysinfo/board_name` 应为 `youhua,pt1570-r10-4ge`。
             本固件为 apk 包管理（ImmortalWrt 25.12 基线），装包用 `apk add`。
