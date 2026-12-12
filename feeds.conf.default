@@ -3,9 +3,10 @@ src-git luci https://github.com/immortalwrt/luci.git^6839c87b4da0e8274ab6c0948e6
 src-git routing https://github.com/openwrt/routing.git^ea8633da9c461a9bdc62a0323439d31180762e03
 src-git telephony https://github.com/openwrt/telephony.git^06feffc2c154993f555b43756ef7db6dd7e58225
 src-git video https://github.com/openwrt/video.git^cad79c97f6aa54949a9a5846a8fb69924bc034e8
-# Track rtl9617c-packages and rtl9617c-toys main during development; replace ';main' with '^<40-char-sha>' when tagging a release.
+# Track rtl9617c-packages main during development; replace ';main' with '^<40-char-sha>' when tagging a release.
 src-git rtl9617c https://github.com/crysister/rtl9617c-packages.git;main
-src-git rtl9617c_toys https://github.com/crysister/rtl9617c-toys.git;main
+# rtl9617c-toys 不再走 feed：两个挂件已内置到 package/luci-app-rtl9617c-{status-temp,client-stats}
+# （feed 根目录单包/浅克隆拿不到新包时包名与索引都不可靠，内置后可稳定被 CONFIG_PACKAGE_* 选中）
 # honk: eBPF 透明代理（honk 核心 + luci-app-honk 界面 + Doona 面板），源码树不带
 # 升级方式同上游；honk 的本体与 Doona 归档从本 feed 的 GitHub Release 拉，需要能访问 GitHub
 src-git honk https://github.com/kenzok8/openwrt-honk.git;main

@@ -13,7 +13,7 @@
 | --- | --- |
 | **透明代理：honk** | 预装 `honk` + `luci-app-honk`（eBPF / CO-RE，含 Doona 面板），内核开 `CONFIG_DEBUG_INFO_BTF`；不再为 nikki / mihomo 补依赖 |
 | **LuCI 主题** | 内置 `luci-theme-smartisan` 2.1.2，首次启动自动设为默认主题；argon 保留可切回 |
-| **小挂件** | `luci-app-rtl9617c-status-temp`（概览温度行）、`luci-app-rtl9617c-client-stats`（DHCP 租约 IPv6 / 上下行速率 / 累计流量列） |
+| **小挂件** | 内置 `luci-app-rtl9617c-status-temp`（概览温度行）、`luci-app-rtl9617c-client-stats`（DHCP 租约 IPv6 / 上下行速率 / 累计流量列），源码取自 `crysister/rtl9617c-toys` |
 | **内核修正** | 补 `CONFIG_INPUT` / `CONFIG_INPUT_EVDEV`，reset / 指示灯 / WiFi 按键可用 |
 
 ### honk 预装细节
@@ -49,8 +49,15 @@ rsync -a --delete --exclude .git --exclude .github --exclude docs --exclude prev
 | packages / luci | immortalwrt，按 40 位 SHA 固定 | 上游主线 |
 | routing / telephony | openwrt，按 SHA 固定 | workflow 里会把 video feed 注释掉（rtl9617c 上会拽进 qt 依赖） |
 | rtl9617c | `crysister/rtl9617c-packages`（main） | PON / PE / QoS v2 / IPTV / FXS / FTTR 等核心套件 |
-| rtl9617c_toys | `crysister/rtl9617c-toys`（main） | 轻量挂件，本仓库编入温度行与租约统计两项 |
 | honk | `kenzok8/openwrt-honk`（main） | 透明代理本体与 LuCI |
+
+`crysister/rtl9617c-toys` 的两个挂件**不再走 feed**，直接内置在 `package/luci-app-rtl9617c-status-temp/`、`package/luci-app-rtl9617c-client-stats/`：该仓库是「根目录单包」结构，走 `src-git` 时靠浅克隆取包，一旦克隆拿到的提交里没有新包，`feeds install` 就只剩一半，`CONFIG_PACKAGE_*` 永远选不中。内置后包名由目录名决定，可稳定被选中。升级方式：
+
+```sh
+git clone --depth 1 https://github.com/crysister/rtl9617c-toys /tmp/toys
+rsync -a --delete --exclude '.git*' /tmp/toys/luci-app-rtl9617c-status-temp/ package/luci-app-rtl9617c-status-temp/
+rsync -a --delete --exclude '.git*' /tmp/toys/luci-app-rtl9617c-client-stats/ package/luci-app-rtl9617c-client-stats/
+```
 
 ## 云编译（GitHub Actions）
 
@@ -102,6 +109,7 @@ make -j$(nproc)
 ```
 .github/workflows/           云编译（PT1570-R10 4GE / TYFZA1）
 package/luci-theme-smartisan 内置主题
+package/luci-app-rtl9617c-status-temp / -client-stats  内置挂件（来自 rtl9617c-toys）
 target/linux/rtl9617c/       板级定义、DTS、内核 config、base-files
   base-files/etc/uci-defaults/   首次启动脚本（默认主题等）
 feeds.conf.default           feed 清单
