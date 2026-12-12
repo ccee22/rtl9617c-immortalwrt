@@ -107,6 +107,8 @@ env:
   REQUIRED_PKGS: >-
     luci luci-app-firewall uhttpd uhttpd-mod-ubus firewall4 dnsmasq-full tc-tiny
     luci-theme-argon luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn
+    luci-theme-smartisan luci-app-rtl9617c-status-temp
+    luci-app-rtl9617c-client-stats
     luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2
     kmod-gpio-button-hotplug zoneinfo-asia
   # 有则更好，缺了只告警（包名随上游变动，不阻塞出包）
@@ -187,9 +189,11 @@ jobs:
           chk "grep -q '${COMPAT}' target/linux/${TARGET}/base-files/etc/board.d/01_leds" \
               "board.d/01_leds 已注册 ${COMPAT}"
 
-          for f in packages luci routing rtl9617c; do
+          for f in packages luci routing rtl9617c rtl9617c_toys; do
             chk "grep -qE '^src-git[[:space:]]+${f}[[:space:]]' feeds.conf.default" "feed: ${f}"
           done
+          chk "test -f package/luci-theme-smartisan/Makefile" \
+              "package/luci-theme-smartisan（Smartisan 主题，随本仓库内置）"
 
           if [ "$fail" -ne 0 ]; then
             echo "::error::机型定义不完整，先修上面的缺失项再编译"
@@ -432,6 +436,16 @@ jobs:
               exit 1
             fi
             say "  OK   feeds/rtl9617c/$d"
+          done
+
+          # rtl9617c-toys（可选挂件 feed）：没装上后面选包必失败
+          for d in luci-app-rtl9617c-status-temp luci-app-rtl9617c-client-stats; do
+            p="package/feeds/rtl9617c_toys/$d/Makefile"
+            if [ ! -f "$p" ]; then
+              say "::error::$p 缺失（rtl9617c_toys feed 没 update/install 上）"
+              exit 1
+            fi
+            say "  OK   $p"
           done
 
           # rpcd exec 插件必须可执行且不能带 CRLF，否则 rpcd 不加载（LuCI 报 404）

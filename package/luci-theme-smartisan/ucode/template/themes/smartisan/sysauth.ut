@@ -1,0 +1,26 @@
+{# LuCI authentication form, based on luci-theme-bootstrap (Apache-2.0). #}
+{% include('header', { blank_page: true }) %}
+
+<main class="smartisan-login">
+	<div class="smartisan-login-card">
+		<img class="smartisan-brand-mark" src="{{ media }}/logo.svg?v=2.0.2" width="42" height="42" alt="">
+		<h1>{{ striptags(ubus.call('system', 'board')?.hostname ?? 'OpenWrt') }}</h1>
+		<p class="sub">{{ _('Sign in to continue to LuCI.') }}</p>
+		{% if (fuser): %}
+		<div class="alert-message error" role="alert">{{ _('Invalid username and/or password! Please try again.') }}</div>
+		{% endif %}
+		<form method="post">
+			<div class="field">
+				<label for="smartisan-username">{{ _('Username') }}</label>
+				<input id="smartisan-username" name="luci_username" type="text" autocomplete="username" autocapitalize="none" value="{{ entityencode(duser ?? 'root', true) }}" required>
+			</div>
+			<div class="field">
+				<label for="smartisan-password">{{ _('Password') }}</label>
+				<input id="smartisan-password" name="luci_password" type="password" autocomplete="current-password">
+			</div>
+			<button type="submit" class="btn primary cbi-button-apply">{{ _('Log in') }}</button>
+		</form>
+	</div>
+</main>
+
+{% include('footer', { blank_page: true }) %}

@@ -1,1 +1,27 @@
 用上游https://github.com/crysister/rtl9617c-immortalwrt编绎友华PT1570 R10 4ge，铂顿A1 fpga 2.5G版，仅补齐nikki concord所需依赖，不含nikki concord本体，无其它插件
+
+## 在本仓库额外合入的两项
+
+**1. rtl9617c-toys 小挂件 feed**（`feeds.conf.default` 已跟踪 `crysister/rtl9617c-toys.git`，两个工作流已把它们编进固件并断言）
+
+- `luci-app-rtl9617c-status-temp`：LuCI「状态 → 总览」插入 SoC 实时温度行（已有 autocore/tempinfo 温度时自动去重）
+- `luci-app-rtl9617c-client-stats`：DHCP 租约表追加 IPv6 地址、上行/下行速率、累计流量四列，数据取自 `rtl9617c_te/hostpol` 硬件计数，L3 硬件加速开启时依然准确
+
+**2. luci-theme-smartisan 主题**（Smartisan OS 风格，上游 2.1.2）
+
+- 源码树内置：`package/luci-theme-smartisan/`（不依赖额外 feed，`./scripts/feeds install -a` 后即可选包）
+- 首次启动自动设为默认主题：`target/linux/rtl9617c/base-files/etc/uci-defaults/96-rtl9617c-default-theme`
+- 想换回其它主题：LuCI → 系统 → 系统 → 语言和界面 → 设计，或
+  `uci set luci.main.mediaurlbase='/luci-static/argon' && uci commit luci`
+- `luci-theme-argon` 仍然编进固件，作为可随时切回的后备主题
+
+## 更新主题源码
+
+主题按上游 tag 整目录内置，升级时不要在固件里改，直接覆盖再提交：
+
+```sh
+git clone --depth 1 --branch v2.1.2 https://github.com/AndroidDeals/luci-theme-smartisan /tmp/smartisan
+rsync -a --delete --exclude .git --exclude .github --exclude docs --exclude preview \
+      --exclude keys --exclude install.sh --exclude online-install.sh \
+      /tmp/smartisan/ package/luci-theme-smartisan/
+```

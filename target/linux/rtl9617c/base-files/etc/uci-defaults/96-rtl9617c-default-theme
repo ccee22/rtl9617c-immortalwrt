@@ -1,0 +1,17 @@
+#!/bin/sh
+#
+# 首次启动把 LuCI 默认主题切到 Smartisan（luci-theme-smartisan）。
+# 主题包没装则什么也不做，argon 仍是默认。
+# 想改回其它主题：LuCI → 系统 → 系统 → 语言和界面 → 设计，或
+#   uci set luci.main.mediaurlbase='/luci-static/argon' && uci commit luci
+
+[ -d /www/luci-static/smartisan ] || exit 0
+[ -d /www/luci-static/resources ] || exit 0
+
+cur="$(uci -q get luci.main.mediaurlbase)"
+if [ "$cur" != "/luci-static/smartisan" ]; then
+	uci set luci.main.mediaurlbase='/luci-static/smartisan'
+	uci commit luci
+fi
+
+exit 0
