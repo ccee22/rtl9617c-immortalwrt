@@ -34,3 +34,6 @@ exit 0
 endef
 
 include $(TOPDIR)/feeds/luci/luci.mk
+
+# call BuildPackage - OpenWrt buildroot signature
+# （include/scan.mk 用 grep "call BuildPackage" 发现包，luci.mk 里的调用不计入，必须留这一行）
