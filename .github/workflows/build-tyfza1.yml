@@ -227,9 +227,10 @@ jobs:
           echo "---- 磁盘 ----"; df -h / /mnt
           avail=$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')
           # 全新 target 从零编 toolchain + kernel + rootfs + 镜像约 20~25GB
-          # 开了 DEBUG_INFO_BTF 之后 kernel/build_dir 明显变大，阈值抬到 26GB
-          if [ "${avail:-0}" -lt 26 ]; then
-            echo "::error::/mnt 仅剩 ${avail}GB，不足 26GB（含 BTF 调试信息），编译会中途 ENOSPC"
+          # 开了 DEBUG_INFO_BTF（且 KERNEL_DEBUG_INFO_REDUCED 必须关掉）之后内核按完整 DWARF 编，
+          # kernel/build_dir 明显变大，阈值抬到 32GB
+          if [ "${avail:-0}" -lt 32 ]; then
+            echo "::error::/mnt 仅剩 ${avail}GB，不足 32GB（含完整 DWARF + BTF），编译会中途 ENOSPC"
             exit 1
           fi
           echo "BUILD_DIR=$BUILD_DIR（${avail}GB 可用）"
@@ -507,6 +508,10 @@ jobs:
           # !SMALL_FLASH 时默认已开，这里只补 BTF（会 select DWARVES = 编 pahole）
           CONFIG_KERNEL_DEBUG_INFO=y
           CONFIG_KERNEL_DEBUG_INFO_BTF=y
+          # KERNEL_DEBUG_INFO_REDUCED 的默认值是「本 target 不在白名单 且 非 BUILDBOT → y」，
+          # 而 KERNEL_DEBUG_INFO_BTF 依赖 !KERNEL_DEBUG_INFO_REDUCED：不关掉它，BTF 会被静默丢弃
+          # （代价：内核按完整 DWARF 编译，build_dir 与耗时都变大）
+          # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
           CONFIG_PACKAGE_ip-full=y
           # CONFIG_PACKAGE_ip-tiny is not set
           # nftables 是变体包：nojson 是 DEFAULT_VARIANT，必须显式切到 json
@@ -523,6 +528,8 @@ jobs:
           # BTF 是 honk 的硬前提，defconfig 若把它丢了直接失败
           grep -qx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config \
             || { echo "::error::CONFIG_KERNEL_DEBUG_INFO_BTF 没进 .config，honk 起不来"; exit 1; }
+          grep -qx '# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set' .config \
+            || { echo "::error::CONFIG_KERNEL_DEBUG_INFO_REDUCED 仍开着（它会把 BTF 依赖顶掉）"; exit 1; }
 
           # 单个包是否已选中；变体包允许被同组等价符号满足
           pkg_on() {
@@ -583,6 +590,10 @@ jobs:
             done
             exit 1
           fi
+
+          # 补选包之后又跑过 defconfig：BTF 必须还在（honk CO-RE 的硬前提）
+          grep -qx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config \
+            || { echo "::error::补选包之后 CONFIG_KERNEL_DEBUG_INFO_BTF 被 defconfig 丢了"; exit 1; }
 
           SOFT_MISSING=$(assert_pkgs "$OPTIONAL_PKGS")
           [ -z "$SOFT_MISSING" ] || echo "::notice::可选包未启用:$SOFT_MISSING"
