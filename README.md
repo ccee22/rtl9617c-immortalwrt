@@ -1,32 +1,37 @@
-用上游https://github.com/crysister/rtl9617c-immortalwrt编绎友华PT1570 R10 4ge，铂顿A1 fpga 2.5G版；透明代理**预装 honk**（eBPF/CO-RE）。
+# rtl9617c-immortalwrt（PT1570-R10 / TYFZA1 定制）
 
-## 在本仓库额外合入的三项
+基于 [crysister/rtl9617c-immortalwrt](https://github.com/crysister/rtl9617c-immortalwrt) 的固件仓库，目标板卡为 **Realtek RTL9617C（Taurus）** 平台：
 
-**1. rtl9617c-toys 小挂件 feed**（`feeds.conf.default` 已跟踪 `crysister/rtl9617c-toys.git`，两个工作流已把它们编进固件并断言）
+- 友华 **PT1570-R10 4GE**（`youhua_pt1570_r10_4ge`）
+- 铂顿（天邑）**TYFZA1** 系列：`tianyi_tyfza1_2p5g` / `tianyi_tyfza1_4ge` / `tianyi_tyfza1_2p5g_asic` / `tianyi_tyfza1_4ge_asic`
 
-- `luci-app-rtl9617c-status-temp`：LuCI「状态 → 总览」插入 SoC 实时温度行（已有 autocore/tempinfo 温度时自动去重）
-- `luci-app-rtl9617c-client-stats`：DHCP 租约表追加 IPv6 地址、上行/下行速率、累计流量四列，数据取自 `rtl9617c_te/hostpol` 硬件计数，L3 硬件加速开启时依然准确
+基线为 ImmortalWrt 25.12（Linux 6.18、**apk** 包管理），镜像为 FIT（`sysupgrade.itb`）。
 
-**2. luci-theme-smartisan 主题**（Smartisan OS 风格，上游 2.1.2）
+## 本仓库相对上游的改动
 
-- 源码树内置：`package/luci-theme-smartisan/`（不依赖额外 feed，`./scripts/feeds install -a` 后即可选包）
-- 首次启动自动设为默认主题：`target/linux/rtl9617c/base-files/etc/uci-defaults/96-rtl9617c-default-theme`
-- 想换回其它主题：LuCI → 系统 → 系统 → 语言和界面 → 设计，或
+| 项目 | 说明 |
+| --- | --- |
+| **透明代理：honk** | 预装 `honk` + `luci-app-honk`（eBPF / CO-RE，含 Doona 面板），内核开 `CONFIG_DEBUG_INFO_BTF`；不再为 nikki / mihomo 补依赖 |
+| **LuCI 主题** | 内置 `luci-theme-smartisan` 2.1.2，首次启动自动设为默认主题；argon 保留可切回 |
+| **小挂件** | `luci-app-rtl9617c-status-temp`（概览温度行）、`luci-app-rtl9617c-client-stats`（DHCP 租约 IPv6 / 上下行速率 / 累计流量列） |
+| **内核修正** | 补 `CONFIG_INPUT` / `CONFIG_INPUT_EVDEV`，reset / 指示灯 / WiFi 按键可用 |
+
+### honk 预装细节
+
+- feed：`src-git honk https://github.com/kenzok8/openwrt-honk.git;main`
+- 依赖（构建时逐项断言）：`ca-bundle ip-full ubus jsonfilter jshn sqlite3-cli usign coreutils-stat v2ray-geoip v2ray-geosite rpcd cgi-io curl ucode-mod-socket kmod-sched-core kmod-sched-bpf kmod-veth kmod-nft-queue`
+- 内核：`CONFIG_KERNEL_DEBUG_INFO` + `CONFIG_KERNEL_DEBUG_INFO_BTF=y`。honk 是 CO-RE eBPF，**没有 BTF 起不来**；会在构建期编译 host `pahole`（`DWARVES`），因此编译目录更大，workflow 的磁盘门槛要求 ≥26GB
+- 体积：honk-core 归档 12.2MB、Doona 1.3MB，装机后 core + 面板 + geo 数据约 30–40MB rootfs
+- 首次使用：LuCI「服务 → Honk」→ 保存引导选项（LAN / 端口 9527）→ 创建管理员 → 运行系统检查 → 启动
+- 版本由 feed 内 Makefile 固定的 Release tag 与 SHA256 决定，不需要 Rust / Zig / Node 工具链
+
+### Smartisan 主题
+
+- 源码整目录内置在 `package/luci-theme-smartisan/`（不走 feed：该仓库是根目录单包结构，走 feed 会被 `luci.mk` 识别成 `smartisan`，包名对不上）
+- 默认主题由 `target/linux/rtl9617c/base-files/etc/uci-defaults/96-rtl9617c-default-theme` 在首次启动时写入
+- 切回其它主题：LuCI → 系统 → 系统 → 语言和界面 → 设计，或
   `uci set luci.main.mediaurlbase='/luci-static/argon' && uci commit luci`
-- `luci-theme-argon` 仍然编进固件，作为可随时切回的后备主题
-
-**3. honk 透明代理（预装）**
-
-- feed：`src-git honk https://github.com/kenzok8/openwrt-honk.git;main`，包为 `honk`（核心）+ `luci-app-honk`（LuCI，含 Doona 面板）
-- 内核：`.config` 里开 `CONFIG_KERNEL_DEBUG_INFO_BTF=y`。honk 是 CO-RE eBPF，**没有 BTF 直接起不来**；`KERNEL_DEBUG_INFO` 在非 SMALL_FLASH 下已默认开启，BTF 需要额外打开（会 select DWARVES，编 host pahole）
-- 依赖（工作流逐项断言）：`ca-bundle ip-full ubus jsonfilter jshn sqlite3-cli usign coreutils-stat v2ray-geoip v2ray-geosite rpcd cgi-io curl ucode-mod-socket kmod-sched-core kmod-sched-bpf kmod-veth kmod-nft-queue`
-- 体积：honk-core 归档 12MB，装机后 core + Doona + geo 数据大约占 30–40MB rootfs，刷机前确认机型 flash 够用
-- 首次使用：LuCI「服务 → Honk」→ 保存引导选项（LAN / 端口 9527）→ 创建管理员 → 运行系统检查 → 启动；需要 Web 面板点「打开 Doona」
-- 升内核版本时保持 BTF 打开即可；若关掉 BTF，要另外提供 BTF 文件（`HONK_VMLINUX_BTF` 或 vmlinux-btf 包）
-
-## 更新主题源码
-
-主题按上游 tag 整目录内置，升级时不要在固件里改，直接覆盖再提交：
+- 升级：按上游 tag 覆盖该目录后提交
 
 ```sh
 git clone --depth 1 --branch v2.1.2 https://github.com/AndroidDeals/luci-theme-smartisan /tmp/smartisan
@@ -35,4 +40,82 @@ rsync -a --delete --exclude .git --exclude .github --exclude docs --exclude prev
       /tmp/smartisan/ package/luci-theme-smartisan/
 ```
 
-honk 本身跟随 feed 的 `main`；honk 与 doona 的归档版本、SHA256 由 feed 里的 Makefile 固定，不需要额外操作。
+## feeds 构成
+
+`feeds.conf.default` 中的源：
+
+| feed | 来源 | 说明 |
+| --- | --- | --- |
+| packages / luci | immortalwrt，按 40 位 SHA 固定 | 上游主线 |
+| routing / telephony | openwrt，按 SHA 固定 | workflow 里会把 video feed 注释掉（rtl9617c 上会拽进 qt 依赖） |
+| rtl9617c | `crysister/rtl9617c-packages`（main） | PON / PE / QoS v2 / IPTV / FXS / FTTR 等核心套件 |
+| rtl9617c_toys | `crysister/rtl9617c-toys`（main） | 轻量挂件，本仓库编入温度行与租约统计两项 |
+| honk | `kenzok8/openwrt-honk`（main） | 透明代理本体与 LuCI |
+
+## 云编译（GitHub Actions）
+
+两个工作流都在 `.github/workflows/`：
+
+| workflow | 产物 | 触发 |
+| --- | --- | --- |
+| `build-pt1570-r10-4ge.yml` | `pt1570-r10-4ge-sysupgrade.itb` | Actions 手动运行，或推送 `pt1570-r10-4ge-*` 标签 |
+| `build-tyfza1.yml` | `tyfza1-<机型>-sysupgrade.itb` | Actions 手动运行（选机型），或推送 `tyfza1-*` 标签 |
+
+手动运行的输入：
+
+- `source_ref`：源码 ref 或 40 位 SHA，留空等于触发本次运行的提交
+- `test_only`：只跑配置与 defconfig，产 `Config-final.txt`，不编译（调包名时先用它）
+- `extra_packages`：额外编进固件的包，空格分隔，如 `iperf3 htop`
+- `create_release` / `release_tag`：编成功后发 Release
+
+流程要点：预检（板级定义 / DTS / feeds / 主题目录）→ 安装依赖 → 拉源码 → 补内核 INPUT → feeds update/install（含子模块、FTTR Kconfig 修复）→ 生成 `.config` 并逐项断言 → `make download` → 编译 → 产物与 rootfs 抽查。
+
+产物校验包括：FIT 头 `d00dfeed`、镜像大小、板型注册、LuCI 前端、apk 公钥、rtw89 固件、`/usr/bin/honk-core`、内核 BTF 等。
+
+## 本地编译
+
+```sh
+# 依赖：build-essential libncurses-dev zlib1g-dev gawk git gettext \
+#       libssl-dev xsltproc rsync wget unzip python3 python3-distutils \
+#       rsync bc bison flex device-tree-compiler
+./scripts/feeds update -a
+./scripts/feeds install -a
+make menuconfig          # Target: rtl9617c / generic，选对应 Profile
+make -j$(nproc)
+```
+
+注意：
+
+- 选中 `honk` 后务必确认 `CONFIG_KERNEL_DEBUG_INFO_BTF=y`，否则 honk 启动会报 `kernel_requirements_unmet`
+- 内核版本需 ≥ 6.12（本树为 6.18）
+- 本树默认 `dnsmasq-full`，与 `dnsmasq` 同变体组互斥；`nftables-json` 与 `nftables-nojson` 也只能留一个
+
+## 刷机
+
+1. 先在原厂 U-Boot Web Failsafe / 后台备份 factory 分区
+2. 确认机型：`cat /tmp/sysinfo/board_name` 应与固件 `compatible` 一致（如 `youhua,pt1570-r10-4ge`）
+3. TYFZA1 的 FPGA 与 ASIC、2.5G 与 4GE 是不同硬件，刷错不会启动
+4. 刷入 `sysupgrade.itb`，重启后按上文初始化 honk
+
+## 目录速查
+
+```
+.github/workflows/           云编译（PT1570-R10 4GE / TYFZA1）
+package/luci-theme-smartisan 内置主题
+target/linux/rtl9617c/       板级定义、DTS、内核 config、base-files
+  base-files/etc/uci-defaults/   首次启动脚本（默认主题等）
+feeds.conf.default           feed 清单
+```
+
+## 说明与限制
+
+- 云编译产物未做实机验证，改动分支建议先 `test_only` 再正式编，刷机前做好备份
+- 需要访问 GitHub Releases 拉 honk 的预编译核心与 Doona 归档
+- 本仓库只做板级适配与打包，内核驱动、PON / PE 等核心功能来自上游 `crysister` 系列仓库
+
+## 致谢
+
+- [crysister/rtl9617c-immortalwrt](https://github.com/crysister/rtl9617c-immortalwrt)、[crysister/rtl9617c-packages](https://github.com/crysister/rtl9617c-packages)、[crysister/rtl9617c-toys](https://github.com/crysister/rtl9617c-toys)
+- [kenzok8/openwrt-honk](https://github.com/kenzok8/openwrt-honk)（honk / Doona）
+- [AndroidDeals/luci-theme-smartisan](https://github.com/AndroidDeals/luci-theme-smartisan)
+- ImmortalWrt / OpenWrt 上游
