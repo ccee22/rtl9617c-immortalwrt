@@ -148,6 +148,10 @@ jobs:
           chk "test -f target/linux/${TARGET}/dts/${DTS}.dts" "dts/${DTS}.dts"
           chk "grep -q '^CONFIG_UIMAGE_FIT_BLK=y\$' target/linux/${TARGET}/config-6.18" \
               "config-6.18: CONFIG_UIMAGE_FIT_BLK=y（fitblk 镜像必需）"
+          # honk 的 check_kernel 只认 /lib/modules/*/x.ko 或 modules.builtin 里的 /x.ko，
+          # OpenWrt 的 modules.builtin 去掉了路径前缀，内置模块会被它判成缺失 —— 必须是 =m
+          chk "grep -qx 'CONFIG_NET_SCH_INGRESS=m' target/linux/${TARGET}/config-6.18" \
+              "config-6.18: CONFIG_NET_SCH_INGRESS=m（=y 时 sch_ingress.ko 不进 kmod-sched-core，honk 起不来）"
           chk "grep -q '${COMPAT}' target/linux/${TARGET}/base-files/etc/board.d/02_network" \
               "board.d/02_network 已注册 ${COMPAT}"
           chk "grep -q '${COMPAT}' target/linux/${TARGET}/base-files/etc/board.d/01_leds" \
@@ -671,6 +675,19 @@ jobs:
               || echo "::warning::镜像缺 Doona 面板 /usr/share/doona"
             [ -f "$ROOT/usr/libexec/rpcd/honk" ] \
               || echo "::warning::镜像缺 rpcd 后端 /usr/libexec/rpcd/honk"
+            # honk check_kernel 要的模块：镜像里必须有同名 .ko（内置模块它认不出来）
+            for m in sch_ingress cls_bpf veth; do
+              if ls "$ROOT"/lib/modules/*/"$m".ko* >/dev/null 2>&1; then
+                echo "  OK   kmod: $m.ko"
+              else
+                echo "::error::镜像缺 $m.ko（kmod-sched-core / kmod-sched-bpf / kmod-veth 没装，或被编成了内置 =y）"
+                exit 1
+              fi
+            done
+            for m in nft_queue nfnetlink_queue; do
+              ls "$ROOT"/lib/modules/*/"$m".ko* >/dev/null 2>&1 \
+                || echo "::warning::镜像缺 $m.ko（honk 开 nfqueue 时会报 kernel_module_missing）"
+            done
             echo "  OK   honk: $([ -x "$ROOT/usr/bin/honk-core" ] && du -h "$ROOT/usr/bin/honk-core" | cut -f1) core"
             echo "rootfs 抽查通过（apk 公钥 ${n_keys} 个）"
           else
@@ -694,6 +711,11 @@ jobs:
                 echo "::warning::kernel 缺 $sym（honk 启动会报 kernel_requirements_unmet）"
               fi
             done
+            if grep -qx 'CONFIG_NET_SCH_INGRESS=m' "$KCFG"; then
+              echo "  OK   kernel CONFIG_NET_SCH_INGRESS=m（sch_ingress.ko 才能进 kmod-sched-core）"
+            else
+              echo "::warning::kernel 里 sch_ingress 不是 =m：内核内置时没有 .ko，honk 会报 kernel_module_missing:sch_ingress"
+            fi
           fi
 
           ( cd "$GITHUB_WORKSPACE/artifact" && sha256sum *.itb > sha256sums.txt && cat sha256sums.txt )

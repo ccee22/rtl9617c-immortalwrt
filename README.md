@@ -22,6 +22,7 @@
 - 依赖（构建时逐项断言）：`ca-bundle ip-full ubus jsonfilter jshn sqlite3-cli usign coreutils-stat v2ray-geoip v2ray-geosite rpcd cgi-io curl ucode-mod-socket kmod-sched-core kmod-sched-bpf kmod-veth kmod-nft-queue`
 - 内核：`CONFIG_KERNEL_DEBUG_INFO=y` + `CONFIG_KERNEL_DEBUG_INFO_BTF=y` + **`# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set`**。honk 是 CO-RE eBPF，**没有 BTF 起不来**；而 `KERNEL_DEBUG_INFO_REDUCED` 在非白名单 target 上默认是 `y`，它会把 BTF 的依赖顶掉（defconfig 静默丢弃 BTF），所以必须显式关掉；代价是内核按完整 DWARF 编译，构建期还要编 host `pahole`（`DWARVES`），因此编译目录更大，workflow 的磁盘门槛要求 ≥32GB
 - 体积：honk-core 归档 12.2MB、Doona 1.3MB，装机后 core + 面板 + geo 数据约 30–40MB rootfs
+- 内核模块：honk 的 `check_kernel` 只认 `/lib/modules/*/x.ko` 或 `modules.builtin` 里的 `/x.ko`；OpenWrt 生成 `modules.builtin` 时把路径前缀删成裸文件名，所以**内置（`=y`）的模块它一律判成缺失**。本树因此把 `CONFIG_NET_SCH_INGRESS` 从 `=y` 改成 `=m`，让 `kmod-sched-core` 真正带上 `sch_ingress.ko`；`cls_bpf` / `veth` / `nft_queue` / `nfnetlink_queue` 本来就是模块，不受影响
 - 首次使用：LuCI「服务 → Honk」→ 保存引导选项（LAN / 端口 9527）→ 创建管理员 → 运行系统检查 → 启动
 - 版本由 feed 内 Makefile 固定的 Release tag 与 SHA256 决定，不需要 Rust / Zig / Node 工具链
 
