@@ -108,6 +108,7 @@ env:
     luci-theme-smartisan luci-app-rtl9617c-status-temp
     luci-app-rtl9617c-client-stats
     luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2
+    luci-app-rtl9617c-iptv-v2
     kmod-gpio-button-hotplug zoneinfo-asia
   # 有则更好，缺了只告警（包名随上游变动，不阻塞出包）
   OPTIONAL_PKGS: >-
@@ -115,7 +116,8 @@ env:
     kmod-ipt-core kmod-ipt-nat kmod-ipt-extra kmod-ipt-tproxy kmod-ipt-ipset
     luci-app-rtl9617c-fxs luci-i18n-rtl9617c-fxs-zh-cn
     luci-i18n-rtl9617c-pon-zh-cn luci-i18n-rtl9617c-pe-zh-cn
-    luci-i18n-rtl9617c-qos-v2-zh-cn luci-i18n-package-manager-zh-cn
+    luci-i18n-rtl9617c-qos-v2-zh-cn luci-i18n-rtl9617c-iptv-v2-zh-cn
+    luci-i18n-package-manager-zh-cn
     iperf3 ethtool htop mtr socat conntrack-tools
     tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn
   FORCE_UNSAFE_CONFIGURE: '1'
@@ -436,7 +438,8 @@ jobs:
           # 包在 rtl9617c-fxs/{rtl9617c-fxs,rtl9617c-fxs-h248,rtl9617c-fxs-v90d,luci-app-rtl9617c-fxs}
           # 下，所以只断言"目录非空且含 Makefile"，不能只看 $d/Makefile
           for d in rtl9617c-pon-control rtl9617c-pe-offload rtl9617c-wfo rtl9617c-fxs \
-                   luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2; do
+                   luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2 \
+                   luci-app-rtl9617c-iptv-v2; do
             p="feeds/rtl9617c/$d"
             if [ ! -d "$p" ] || [ -z "$(find "$p" -maxdepth 3 -name Makefile -print -quit 2>/dev/null)" ]; then
               say "::error::feeds/rtl9617c/$d 为空或没有 Makefile（子模块没拉下来）"
