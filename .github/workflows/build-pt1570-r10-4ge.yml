@@ -95,13 +95,15 @@ env:
     luci-theme-smartisan luci-app-rtl9617c-status-temp
     luci-app-rtl9617c-client-stats
     luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2
+    luci-app-rtl9617c-iptv-v2
     kmod-gpio-button-hotplug zoneinfo-asia
   # 有则更好，缺了只告警（包名随上游变动，不阻塞出包）
   OPTIONAL_PKGS: >-
     luci-ssl kmod-nft-fullcone block-mount kmod-netlink-diag
     kmod-ipt-core kmod-ipt-nat kmod-ipt-extra kmod-ipt-tproxy kmod-ipt-ipset
     luci-i18n-rtl9617c-pon-zh-cn luci-i18n-rtl9617c-pe-zh-cn
-    luci-i18n-rtl9617c-qos-v2-zh-cn luci-i18n-package-manager-zh-cn
+    luci-i18n-rtl9617c-qos-v2-zh-cn luci-i18n-rtl9617c-iptv-v2-zh-cn
+    luci-i18n-package-manager-zh-cn
     iperf3 ethtool htop mtr socat conntrack-tools
     tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn
   FORCE_UNSAFE_CONFIGURE: '1'
@@ -365,7 +367,8 @@ jobs:
 
           # 子模块齐全性（空目录 = 包不存在 = 镜像缺 LuCI 应用）
           for d in rtl9617c-pon-control rtl9617c-pe-offload rtl9617c-wfo \
-                   luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2; do
+                   luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2 \
+                   luci-app-rtl9617c-iptv-v2; do
             [ -f "feeds/rtl9617c/$d/Makefile" ] \
               || { echo "::error::feeds/rtl9617c/$d 为空，子模块没拉下来"; exit 1; }
           done
