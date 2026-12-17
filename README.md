@@ -12,7 +12,7 @@
 | 项目 | 说明 |
 | --- | --- |
 | **透明代理：honk** | 预装 `honk` + `luci-app-honk`（eBPF / CO-RE，含 Doona 面板），内核开 `CONFIG_DEBUG_INFO_BTF`；不再为 nikki / mihomo 补依赖 |
-| **LuCI 主题** | 内置 `luci-theme-smartisan` 2.1.2，首次启动自动设为默认主题；argon 保留可切回 |
+| **LuCI 主题** | 构建时拉取 `huladabang/luci-theme-maofan`（`luci-theme-maofan` + `luci-app-maofan` + `maofan-data` + `maofan-stun`），首次启动自动设为默认主题；不再内置 Smartisan / Argon 主题 |
 | **小挂件** | 内置 `luci-app-rtl9617c-status-temp`（概览温度行）、`luci-app-rtl9617c-client-stats`（DHCP 租约 IPv6 / 上下行速率 / 累计流量列），源码取自 `crysister/rtl9617c-toys` |
 | **内核修正** | 补 `CONFIG_INPUT` / `CONFIG_INPUT_EVDEV`，reset / 指示灯 / WiFi 按键可用 |
 
@@ -26,20 +26,14 @@
 - 首次使用：LuCI「服务 → Honk」→ 保存引导选项（LAN / 端口 9527）→ 创建管理员 → 运行系统检查 → 启动
 - 版本由 feed 内 Makefile 固定的 Release tag 与 SHA256 决定，不需要 Rust / Zig / Node 工具链
 
-### Smartisan 主题
+### MaoFan 主题
 
-- 源码整目录内置在 `package/luci-theme-smartisan/`（不走 feed：该仓库是根目录单包结构，走 feed 会被 `luci.mk` 识别成 `smartisan`，包名对不上）
-- 默认主题由 `target/linux/rtl9617c/base-files/etc/uci-defaults/96-rtl9617c-default-theme` 在首次启动时写入
+- 上游：`https://github.com/huladabang/luci-theme-maofan`（包位于仓库 `packages/` 子目录）
+- workflow 在编译前克隆并拷入 `package/`：`luci-theme-maofan`、`luci-app-maofan`、`maofan-data`、`maofan-stun`，全部写入 `REQUIRED_PKGS` 硬断言
+- 默认主题由 `target/linux/rtl9617c/base-files/etc/uci-defaults/96-rtl9617c-default-theme` 在首次启动时切到 `/luci-static/maofan`
+- 升级：修改 workflow 里的 `MAOFAN_REF` 为上游新 commit（留空则回退 main HEAD）
 - 切回其它主题：LuCI → 系统 → 系统 → 语言和界面 → 设计，或
-  `uci set luci.main.mediaurlbase='/luci-static/argon' && uci commit luci`
-- 升级：按上游 tag 覆盖该目录后提交
-
-```sh
-git clone --depth 1 --branch v2.1.2 https://github.com/AndroidDeals/luci-theme-smartisan /tmp/smartisan
-rsync -a --delete --exclude .git --exclude .github --exclude docs --exclude preview \
-      --exclude keys --exclude install.sh --exclude online-install.sh \
-      /tmp/smartisan/ package/luci-theme-smartisan/
-```
+  `uci set luci.main.mediaurlbase='/luci-static/bootstrap' && uci commit luci`
 
 ## feeds 构成
 
@@ -109,7 +103,6 @@ make -j$(nproc)
 
 ```
 .github/workflows/           云编译（PT1570-R10 4GE / TYFZA1）
-package/luci-theme-smartisan 内置主题
 package/luci-app-rtl9617c-status-temp / -client-stats  内置挂件（来自 rtl9617c-toys）
 target/linux/rtl9617c/       板级定义、DTS、内核 config、base-files
   base-files/etc/uci-defaults/   首次启动脚本（默认主题等）
@@ -126,5 +119,5 @@ feeds.conf.default           feed 清单
 
 - [crysister/rtl9617c-immortalwrt](https://github.com/crysister/rtl9617c-immortalwrt)、[crysister/rtl9617c-packages](https://github.com/crysister/rtl9617c-packages)、[crysister/rtl9617c-toys](https://github.com/crysister/rtl9617c-toys)
 - [kenzok8/openwrt-honk](https://github.com/kenzok8/openwrt-honk)（honk / Doona）
-- [AndroidDeals/luci-theme-smartisan](https://github.com/AndroidDeals/luci-theme-smartisan)
+- [huladabang/luci-theme-maofan](https://github.com/huladabang/luci-theme-maofan)（Maofan 主题）
 - ImmortalWrt / OpenWrt 上游

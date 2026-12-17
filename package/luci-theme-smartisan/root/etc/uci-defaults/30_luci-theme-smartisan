@@ -1,3 +1,0 @@
-#!/bin/sh
-
-uci set luci.themes.Smartisan=/luci-static/smartisan && uci commit luci

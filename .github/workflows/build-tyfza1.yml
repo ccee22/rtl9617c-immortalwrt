@@ -91,6 +91,10 @@ env:
   SOURCE_REPO: ccee22/rtl9617c-immortalwrt
   BUILD_DIR: /mnt/build_wrt
   OUT_DIR: bin/targets/rtl9617c/generic
+  # MaoFan 主题（主题 + 仪表盘 App + 数据后端 + 静态 STUN 工具）
+  # 上游仓库包在 packages/ 子目录，构建时克隆后拷进 package/
+  MAOFAN_REPO: huladabang/luci-theme-maofan
+  MAOFAN_REF: 89b5af1e742555a44489b7154c128337ea28db13
   # honk（eBPF 透明代理）预装：本体 + LuCI + 运行期依赖，全部写进固件并逐项断言。
   # 依赖照 honk / luci-app-honk 的 DEPENDS 逐条展开；kmod 必须与内核同 ABI
   # 一起编，官方源的 kmod 和自编内核版本对不上，装不上。
@@ -104,8 +108,9 @@ env:
   # 就是 dnsmasq-full，与 dnsmasq(nodhcpv6) 同变体组、PROVIDES 相同互相顶
   REQUIRED_PKGS: >-
     luci luci-app-firewall uhttpd uhttpd-mod-ubus firewall4 dnsmasq-full tc-tiny
-    luci-theme-argon luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn
-    luci-theme-smartisan luci-app-rtl9617c-status-temp
+    luci-theme-maofan luci-app-maofan maofan-data maofan-stun
+    luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn
+    luci-app-rtl9617c-status-temp
     luci-app-rtl9617c-client-stats
     luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2
     luci-app-rtl9617c-iptv-v2 luci-i18n-rtl9617c-iptv-v2-zh-cn
@@ -195,8 +200,8 @@ jobs:
           for f in packages luci routing rtl9617c honk; do
             chk "grep -qE '^src-git[[:space:]]+${f}[[:space:]]' feeds.conf.default" "feed: ${f}"
           done
-          chk "test -f package/luci-theme-smartisan/Makefile" \
-              "package/luci-theme-smartisan（Smartisan 主题，随本仓库内置）"
+          chk "grep -q '/luci-static/maofan' target/linux/${TARGET}/base-files/etc/uci-defaults/96-rtl9617c-default-theme" \
+              "96-rtl9617c-default-theme 默认主题指向 Maofan"
           for d in luci-app-rtl9617c-status-temp luci-app-rtl9617c-client-stats; do
             chk "test -f package/${d}/Makefile" "package/${d}（toys 挂件，随本仓库内置）"
           done
@@ -386,6 +391,33 @@ jobs:
           add 'CONFIG_INPUT=y'
           add 'CONFIG_INPUT_EVDEV=y'
           echo "内核 INPUT 已确认（gpio-button-hotplug 的前置条件）"
+
+      # ---- MaoFan 主题：仓库根目录不是包，包在 packages/ 下，拷进 package/ 后参与 defconfig ----
+      - name: 拉取 MaoFan 主题并放入 package/
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR"
+          rm -rf /tmp/maofan-src
+          git clone -q --depth 1 "https://github.com/${MAOFAN_REPO}.git" /tmp/maofan-src
+          if [ -n "${MAOFAN_REF:-}" ]; then
+            if git -C /tmp/maofan-src cat-file -e "${MAOFAN_REF}^{commit}" 2>/dev/null; then
+              git -C /tmp/maofan-src checkout -q "${MAOFAN_REF}"
+              echo "MaoFan: 使用固定提交 ${MAOFAN_REF}"
+            elif git -C /tmp/maofan-src fetch -q --depth 1 origin "${MAOFAN_REF}"; then
+              git -C /tmp/maofan-src checkout -q FETCH_HEAD
+              echo "MaoFan: 使用固定提交 ${MAOFAN_REF}"
+            else
+              echo "::warning::拉取 MaoFan 固定提交 ${MAOFAN_REF} 失败，回退到默认分支 HEAD"
+            fi
+          fi
+          echo "MaoFan HEAD: $(git -C /tmp/maofan-src rev-parse HEAD)"
+          for d in luci-theme-maofan luci-app-maofan maofan-data maofan-stun; do
+            [ -f "/tmp/maofan-src/packages/$d/Makefile" ] \
+              || { echo "::error::${MAOFAN_REPO} 缺少 packages/$d/Makefile"; exit 1; }
+            rm -rf "package/$d"
+            cp -a "/tmp/maofan-src/packages/$d" "package/$d"
+          done
+          ls -d package/luci-theme-maofan package/luci-app-maofan package/maofan-data package/maofan-stun
 
       # ---- feeds：沿用已验证的踩坑修补 ----
       - name: feeds update / install
@@ -746,6 +778,18 @@ jobs:
             done
             [ -d "$ROOT/www/luci-static" ] \
               || { echo "::error::镜像没有 LuCI 前端"; exit 1; }
+            [ -f "$ROOT/www/luci-static/maofan/cascade.css" ] \
+              || { echo "::error::镜像缺 Maofan 主题前端 /www/luci-static/maofan/cascade.css"; exit 1; }
+            [ -f "$ROOT/usr/share/ucode/luci/template/themes/maofan/header.ut" ] \
+              || { echo "::error::镜像缺 Maofan 主题模板 themes/maofan"; exit 1; }
+            [ -x "$ROOT/usr/libexec/maofan-stun" ] \
+              || { echo "::error::镜像缺 /usr/libexec/maofan-stun"; exit 1; }
+            [ -f "$ROOT/etc/init.d/maofan-collector" ] \
+              || { echo "::error::镜像缺 maofan-data 的 /etc/init.d/maofan-collector"; exit 1; }
+            [ -f "$ROOT/usr/share/luci/menu.d/zzz-luci-app-maofan.json" ] \
+              || { echo "::error::镜像缺 luci-app-maofan 菜单 zzz-luci-app-maofan.json"; exit 1; }
+            grep -q '/luci-static/maofan' "$ROOT/etc/uci-defaults/96-rtl9617c-default-theme" \
+              || { echo "::error::镜像默认主题脚本 96-rtl9617c-default-theme 未指向 Maofan"; exit 1; }
             [ -f "$ROOT/etc/apk/repositories.d/distfeeds.list" ] \
               || echo "::warning::镜像缺 apk distfeeds.list，装包会失败"
             n_keys=$(ls "$ROOT"/etc/apk/keys/*.pem 2>/dev/null | wc -l)
