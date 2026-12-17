@@ -114,6 +114,7 @@ env:
     luci-app-rtl9617c-client-stats
     luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2
     luci-app-rtl9617c-iptv-v2 luci-i18n-rtl9617c-iptv-v2-zh-cn
+    luci-app-lumen
     kmod-gpio-button-hotplug zoneinfo-asia
   # 有则更好，缺了只告警（包名随上游变动，不阻塞出包）
   OPTIONAL_PKGS: >-
@@ -205,6 +206,8 @@ jobs:
           for d in luci-app-rtl9617c-status-temp luci-app-rtl9617c-client-stats; do
             chk "test -f package/${d}/Makefile" "package/${d}（toys 挂件，随本仓库内置）"
           done
+          chk "test -f package/luci-app-lumen/Makefile" \
+              "package/luci-app-lumen（Lumen 网关插件，随本仓库内置）"
 
           if [ "$fail" -ne 0 ]; then
             echo "::error::机型定义不完整，先修上面的缺失项再编译"
@@ -488,6 +491,13 @@ jobs:
             fi
             say "  OK   $p"
           done
+
+          # Lumen 网关插件：已内置在 package/，不走 feed
+          if [ ! -f "package/luci-app-lumen/Makefile" ]; then
+            say "::error::package/luci-app-lumen/Makefile 缺失（Lumen 插件没内置进仓库）"
+            exit 1
+          fi
+          say "  OK   package/luci-app-lumen/Makefile"
 
           # honk feed：本体和 LuCI 界面都必须在，否则固件里没有透明代理
           for d in honk luci-app-honk; do
@@ -790,6 +800,18 @@ jobs:
               || { echo "::error::镜像缺 luci-app-maofan 菜单 zzz-luci-app-maofan.json"; exit 1; }
             grep -q '/luci-static/maofan' "$ROOT/etc/uci-defaults/96-rtl9617c-default-theme" \
               || { echo "::error::镜像默认主题脚本 96-rtl9617c-default-theme 未指向 Maofan"; exit 1; }
+            [ -x "$ROOT/usr/sbin/lumend" ] \
+              || { echo "::error::镜像缺 Lumen 核心 /usr/sbin/lumend"; exit 1; }
+            [ -x "$ROOT/usr/libexec/lumen/lumen-ctl" ] \
+              || { echo "::error::镜像缺 Lumen 控制脚本 /usr/libexec/lumen/lumen-ctl"; exit 1; }
+            [ -f "$ROOT/usr/share/luci/menu.d/luci-app-lumen.json" ] \
+              || { echo "::error::镜像缺 Lumen 菜单 luci-app-lumen.json"; exit 1; }
+            [ -f "$ROOT/usr/share/rpcd/ucode/luci.lumen" ] \
+              || { echo "::error::镜像缺 Lumen rpcd 后端 luci.lumen"; exit 1; }
+            [ -f "$ROOT/www/luci-static/resources/view/lumen/ddns.js" ] \
+              || { echo "::error::镜像缺 Lumen 前端页面"; exit 1; }
+            [ -L "$ROOT/usr/share/nftables.d/chain-pre/input/96-lumen.nft" ] \
+              || { echo "::error::镜像缺 Lumen fw4 include 软链 96-lumen.nft"; exit 1; }
             [ -f "$ROOT/etc/apk/repositories.d/distfeeds.list" ] \
               || echo "::warning::镜像缺 apk distfeeds.list，装包会失败"
             n_keys=$(ls "$ROOT"/etc/apk/keys/*.pem 2>/dev/null | wc -l)
