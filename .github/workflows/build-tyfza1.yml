@@ -456,13 +456,6 @@ jobs:
                      -e 's|+FTTR_PLATFORM_FIBERHOME_AN4475_G2:ip-full ||g' "$FTTR_MK"
             fi
             ./scripts/feeds install -a
-            # host rust 1.96.1 的 ci-llvm 预编译包 404（bootstrap 报 failed to download llvm from ci），
-            # 改成下载失败即用源码树内 LLVM 自编，避免 pon-control 的 rust/host 依赖卡死整次构建
-            RUST_MK=feeds/packages/lang/rust/Makefile
-            if [ -f "$RUST_MK" ] && grep -q 'download-ci-llvm=true' "$RUST_MK"; then
-              sed -i 's/--set=llvm.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' "$RUST_MK"
-              echo "已关闭 rust host 的 ci-llvm 下载（改用源码树 LLVM）"
-            fi
           }
 
           ok=0
