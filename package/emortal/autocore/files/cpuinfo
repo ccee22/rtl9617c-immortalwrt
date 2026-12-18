@@ -11,7 +11,12 @@ cpu_arch="$(awk -F ': ' '/model name/ {print $2}' "$CPUINFO_PATH" | head -n1)"
 # arm64 内核默认只给出 "ARMv8 Processor rev X"，按 MIDR CPU part 换成真实核心型号
 cpu_part="$(awk -F ': ' '/^CPU part[[:space:]]*:/ {print $2; exit}' "$CPUINFO_PATH")"
 case "$cpu_part" in
-0xd03) cpu_arch="ARMv8 Cortex-A53" ;;
+0xd05) cpu_arch="ARMv8 A55" ;;
+0xd03) cpu_arch="ARMv8 A53" ;;
+esac
+# RTL9617C（Taurus）为四核 Cortex-A55；CPU part 读不到时按 target 兜底
+case "$DISTRIB_TARGET" in
+rtl9617c/*) cpu_arch="ARMv8 A55" ;;
 esac
 
 case "$DISTRIB_TARGET" in
@@ -32,8 +37,15 @@ case "$DISTRIB_TARGET" in
 "x86"/*)
 	cpu_freq="$(awk -F ': ' '/MHz/ {print $2}' "$CPUINFO_PATH" | head -n1)MHz" ;;
 *)
-	[ ! -e "$CPUFREQ_PATH/policy0/cpuinfo_cur_freq" ] || \
-		cpu_freq="$(awk '{printf("%.fMHz", $0 / 1000)}' "$CPUFREQ_PATH/policy0/cpuinfo_cur_freq")"
+	for cpu_freq_file in \
+		"$CPUFREQ_PATH/policy0/cpuinfo_cur_freq" \
+		"$CPUFREQ_PATH/policy0/scaling_cur_freq" \
+		"/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_cur_freq" \
+		"/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"; do
+		[ -s "$cpu_freq_file" ] || continue
+		cpu_freq="$(awk '{printf("%.0fMHz", $0 / 1000)}' "$cpu_freq_file")"
+		break
+	done
 	;;
 esac
 
@@ -57,11 +69,11 @@ case "$DISTRIB_TARGET" in
 esac
 
 if [ -z "$cpu_freq" ] && [ -n "$cpu_temp" ]; then
-	echo -n "$cpu_arch x $cpu_cores ($cpu_temp)"
+	echo -n "$cpu_arch*$cpu_cores ($cpu_temp)"
 elif [ -z "$cpu_temp" ] && [ -n "$cpu_freq" ]; then
-	echo -n "$cpu_arch x $cpu_cores ($cpu_freq)"
+	echo -n "$cpu_arch*$cpu_cores ($cpu_freq)"
 elif [ -n "$cpu_temp" ] && [ -n "$cpu_freq" ]; then
-	echo -n "$cpu_arch x $cpu_cores ($cpu_freq, ${cpu_temp})"
+	echo -n "$cpu_arch*$cpu_cores ($cpu_freq, ${cpu_temp})"
 else
-	echo -n "$cpu_arch x $cpu_cores"
+	echo -n "$cpu_arch*$cpu_cores"
 fi

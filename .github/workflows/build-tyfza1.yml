@@ -818,8 +818,8 @@ jobs:
               || { echo "::error::镜像缺 Lumen 前端页面"; exit 1; }
             [ -L "$ROOT/usr/share/nftables.d/chain-pre/input/96-lumen.nft" ] \
               || { echo "::error::镜像缺 Lumen fw4 include 软链 96-lumen.nft"; exit 1; }
-            grep -q 'Cortex-A53' "$ROOT/sbin/cpuinfo" \
-              || { echo "::error::镜像 /sbin/cpuinfo 未识别 Cortex-A53"; exit 1; }
+            grep -q 'ARMv8 A55' "$ROOT/sbin/cpuinfo" \
+              || { echo "::error::镜像 /sbin/cpuinfo 未识别 ARMv8 A55"; exit 1; }
             [ -x "$ROOT/usr/sbin/zte-meshd" ] \
               || { echo "::error::镜像缺 zte-meshd 核心 /usr/sbin/zte-meshd"; exit 1; }
             [ -x "$ROOT/usr/libexec/zte-mesh/zte-mesh-transport" ] \
