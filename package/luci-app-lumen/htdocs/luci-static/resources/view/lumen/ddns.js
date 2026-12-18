@@ -7,6 +7,253 @@
 'require ui';
 'require lumen.api as api';
 
+
+function getFormFieldElement(sectionId, optName) {
+	var el = document.getElementById('widget.cbid.lumen.' + sectionId + '.' + optName);
+	if (!el)
+		el = document.getElementById('cbid.lumen.' + sectionId + '.' + optName);
+	if (!el)
+		el = document.querySelector('[name="cbid.lumen.' + sectionId + '.' + optName + '"]');
+	return el;
+}
+
+function readFormField(sectionId, optName, defVal) {
+	var el = getFormFieldElement(sectionId, optName);
+	var v;
+	if (el)
+		v = el.value;
+	else {
+		v = uci.get('lumen', sectionId, optName);
+		if (Array.isArray(v)) v = v[0];
+	}
+	if (v == null || String(v).trim() === '')
+		return defVal || '';
+	return String(v).trim();
+}
+
+function renderIpProbeWidget(sectionId, family) {
+	var pfx = (family === 6) ? 'ipv6' : 'ipv4';
+	var famLabel = (family === 6) ? 'IPv6' : 'IPv4';
+
+	var body = E('div', { 'style': 'min-height:24px;' }, [
+		E('span', { 'class': 'spinning' }, _('正在检测地址...'))
+	]);
+	var sourceHint = E('span', { 'style': 'font-size:11px;color:var(--text-color-medium,#6b7280);' }, '');
+	var refreshBtn = E('button', {
+		'type': 'button',
+		'class': 'btn cbi-button cbi-button-neutral',
+		'style': 'padding:1px 8px;font-size:12px;margin:0;',
+		'click': function(ev) {
+			ev.preventDefault();
+			runProbe(true);
+		}
+	}, _('刷新地址'));
+
+	var host = E('div', {
+		'style': 'padding:8px 10px;border:1px solid var(--border-color-low,#e5e7eb);border-radius:6px;background:var(--background-color-low,#f3f4f6);font-size:12px;line-height:1.6;'
+	}, [
+		E('div', { 'style': 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;' }, [
+			E('div', { 'style': 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
+				E('strong', { 'style': 'font-size:12px;' }, _('地址检测')),
+				sourceHint
+			]),
+			refreshBtn
+		]),
+		body
+	]);
+
+	var reqSeq = 0;
+	var timer = null;
+	var pollTimer = null;
+	var probing = false;
+	var lastSig = null;
+
+	function cleanup() {
+		document.removeEventListener('input', onFieldEvent, true);
+		document.removeEventListener('change', onFieldEvent, true);
+		document.removeEventListener('keyup', onFieldEvent, true);
+		document.removeEventListener('focusout', onFieldEvent, true);
+		if (pollTimer) {
+			window.clearInterval(pollTimer);
+			pollTimer = null;
+		}
+		if (timer) {
+			window.clearTimeout(timer);
+			timer = null;
+		}
+	}
+
+	function isFieldTarget(t, optName) {
+		if (!t) return false;
+		var sid = sectionId;
+		if (t.id === 'widget.cbid.lumen.' + sid + '.' + optName)
+			return true;
+		if (t.id === 'cbid.lumen.' + sid + '.' + optName)
+			return true;
+		if (t.name === 'cbid.lumen.' + sid + '.' + optName)
+			return true;
+		return false;
+	}
+
+	function readCurrentState() {
+		var source = readFormField(sectionId, pfx + '_source', 'iface');
+		if (source !== 'iface' && source !== 'url' && source !== 'cmd')
+			source = 'iface';
+		var value;
+		if (source === 'iface')
+			value = readFormField(sectionId, pfx + '_iface', family === 6 ? 'auto' : 'wan');
+		else if (source === 'url')
+			value = readFormField(sectionId, pfx + '_url', '');
+		else
+			value = readFormField(sectionId, pfx + '_cmd', '');
+		var match = readFormField(sectionId, pfx + '_match', '');
+		return { source: source, value: value, match: match };
+	}
+
+	function stateSignature(st) {
+		return st.source + '\u0001' + st.value + '\u0001' + st.match;
+	}
+
+	function sourceLabel(st) {
+		if (st.source === 'iface')
+			return _('来源：网卡接口 ') + (st.value || 'auto');
+		if (st.source === 'url')
+			return _('来源：探测 URL ') + (st.value || _('默认'));
+		return _('来源：自定义命令');
+	}
+
+	function runProbe(force) {
+		if (!document.body.contains(host)) {
+			cleanup();
+			return;
+		}
+		var st = readCurrentState();
+		var sig = stateSignature(st);
+		if (!force && sig === lastSig)
+			return;
+		lastSig = sig;
+		sourceHint.textContent = sourceLabel(st);
+		var seq = ++reqSeq;
+		probing = true;
+		refreshBtn.disabled = true;
+		refreshBtn.textContent = _('检测中...');
+		body.textContent = '';
+		body.appendChild(E('span', { 'class': 'spinning' }, _('正在检测地址...')));
+
+		api.probeIp(family, st.source, st.value, st.match).then(function(res) {
+			if (seq !== reqSeq || !document.body.contains(host))
+				return;
+			probing = false;
+			refreshBtn.disabled = false;
+			refreshBtn.textContent = _('刷新地址');
+			body.textContent = '';
+			var cands = (res && Array.isArray(res.candidates)) ? res.candidates : [];
+			var selected = (res && res.selected) ? res.selected : '';
+
+			if (cands.length) {
+				body.appendChild(E('div', { 'style': 'font-size:11px;color:var(--text-color-medium,#6b7280);margin-bottom:3px;' },
+					_('候选地址（共 ') + cands.length + _(' 个，点击设为 @序号）')));
+				var chips = cands.map(function(ip, idx) {
+					var isSel = selected && selected === ip;
+					return E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button cbi-button-neutral',
+						'style': 'display:inline-flex;align-items:center;gap:4px;padding:1px 6px;font-size:12px;font-family:monospace;margin:0;' +
+							(isSel ? 'border-color:var(--primary-color-high,#1976d2);color:var(--primary-color-high,#1976d2);background:var(--background-color-high,#fff);' : ''),
+						'title': _('点击将匹配规则设为 @') + (idx + 1),
+						'click': function(ev) {
+							ev.preventDefault();
+							var inp = getFormFieldElement(sectionId, pfx + '_match');
+							if (inp) {
+								inp.value = '@' + (idx + 1);
+								inp.dispatchEvent(new Event('change', { bubbles: true }));
+								inp.dispatchEvent(new Event('keyup', { bubbles: true }));
+								schedule();
+							}
+						}
+					}, [
+						E('span', { 'style': 'opacity:0.75;' }, '@' + (idx + 1)),
+						E('span', { 'style': 'word-break:break-all;' }, ip),
+						isSel ? E('span', { 'style': 'font-size:10px;' }, '✓') : null
+					]);
+				});
+				body.appendChild(E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px;' }, chips));
+			}
+
+			if (res && res.ok && selected) {
+				body.appendChild(E('div', { 'style': 'font-size:11px;color:var(--text-color-medium,#6b7280);margin-bottom:3px;' },
+					_('使用地址（写入 DNS 的最终 ') + famLabel + _(' 地址）')));
+				body.appendChild(E('div', {
+					'style': 'display:flex;align-items:center;gap:8px;padding:5px 8px;border:1px solid var(--border-color-medium,#d1d5db);border-radius:5px;background:var(--background-color-high,#fff);'
+				}, [
+					E('var', { 'style': 'flex:1;font-family:monospace;font-size:13px;font-weight:600;word-break:break-all;' }, selected),
+					E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button cbi-button-neutral',
+						'style': 'padding:1px 8px;font-size:12px;margin:0;flex-shrink:0;',
+						'click': function(ev) {
+							ev.preventDefault();
+							api.copyTextWithToast(selected, famLabel);
+						}
+					}, _('复制'))
+				]));
+			} else {
+				body.appendChild(E('div', { 'style': 'color:var(--error-color-high,#f62b12);word-break:break-all;' },
+					_('无法获取地址：') + ((res && res.error) || _('未知错误'))));
+			}
+		}).catch(function(err) {
+			if (seq !== reqSeq || !document.body.contains(host))
+				return;
+			probing = false;
+			refreshBtn.disabled = false;
+			refreshBtn.textContent = _('刷新地址');
+			body.textContent = '';
+			body.appendChild(E('div', { 'style': 'color:var(--error-color-high,#f62b12);' },
+				_('检测失败：') + (err.message || err)));
+		});
+	}
+
+	function schedule() {
+		if (timer)
+			window.clearTimeout(timer);
+		timer = window.setTimeout(function() { runProbe(false); }, 350);
+	}
+
+	function tick() {
+		if (!document.body.contains(host)) {
+			cleanup();
+			return;
+		}
+		if (probing)
+			return;
+		var st = readCurrentState();
+		if (stateSignature(st) !== lastSig)
+			runProbe(false);
+	}
+
+	function onFieldEvent(ev) {
+		if (!document.body.contains(host)) {
+			cleanup();
+			return;
+		}
+		var t = ev && ev.target;
+		if (!t)
+			return;
+		if (isFieldTarget(t, pfx + '_source') || isFieldTarget(t, pfx + '_iface') ||
+		    isFieldTarget(t, pfx + '_url') || isFieldTarget(t, pfx + '_cmd') ||
+		    isFieldTarget(t, pfx + '_match'))
+			schedule();
+	}
+
+	document.addEventListener('input', onFieldEvent, true);
+	document.addEventListener('change', onFieldEvent, true);
+	document.addEventListener('keyup', onFieldEvent, true);
+	document.addEventListener('focusout', onFieldEvent, true);
+	pollTimer = window.setInterval(tick, 600);
+	window.setTimeout(function() { runProbe(true); }, 120);
+	return host;
+}
+
 return view.extend({
 	load: function() {
 		return Promise.all([
@@ -82,9 +329,20 @@ return view.extend({
 
 		var renderDdnsLiveCell = function(section_id) {
 			var st = (latestSt.ddns && latestSt.ddns[section_id]) || null;
-			var badge = st
-				? api.makeBadge(st.ok ? 'ok' : 'bad', st.ok ? (st.ipv6 || st.ipv4 || _('已同步')) : (st.message || _('失败')))
-				: api.makeBadge('muted', _('未同步'));
+			var badges = [];
+			if (!st) {
+				badges.push(api.makeBadge('muted', _('未同步')));
+			} else if (!st.ok) {
+				badges.push(api.makeBadge('bad', st.message || _('失败')));
+			} else {
+				if (st.ipv6)
+					badges.push(api.makeBadge('ok', 'AAAA ' + st.ipv6, { 'title': _('最终 IPv6：') + st.ipv6 }));
+				if (st.ipv4)
+					badges.push(api.makeBadge('info', 'A ' + st.ipv4, { 'title': _('最终 IPv4：') + st.ipv4 }));
+				if (!st.ipv6 && !st.ipv4)
+					badges.push(api.makeBadge('ok', _('已同步')));
+			}
+			var badgeBox = E('div', { 'style': 'display:flex;align-items:center;flex-wrap:wrap;gap:4px;' }, badges);
 			var btn = E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-neutral',
@@ -94,7 +352,7 @@ return view.extend({
 					runSync(section_id, _('同步域名 — ') + (uci.get('lumen', section_id, 'name') || section_id));
 				}
 			}, _('同步'));
-			return E('div', { 'style': 'display:flex;align-items:center;flex-wrap:wrap;gap:6px;' }, [ badge, btn ]);
+			return E('div', { 'style': 'display:flex;align-items:center;flex-wrap:wrap;gap:6px;' }, [ badgeBox, btn ]);
 		};
 
 		topHost = E('div', {}, [ makeTopBar(latestSt) ]);
@@ -152,8 +410,9 @@ return view.extend({
 		o = s.taboption('basic', form.ListValue, 'provider', _('DNS 服务商'));
 		api.DNS_PROVIDERS.forEach(function(p) { o.value(p[0], p[1]); });
 		o.default = 'cloudflare';
+		o.rmempty = false;
 		o.textvalue = function(section_id) {
-			return api.providerLabel(uci.get('lumen', section_id, 'provider'));
+			return api.providerLabel(uci.get('lumen', section_id, 'provider') || 'cloudflare');
 		};
 
 		o = s.taboption('basic', form.DynamicList, 'domain', _('域名'),
@@ -246,11 +505,25 @@ return view.extend({
 		o.depends({ ipv6_enable: '1', ipv6_source: 'url' });
 
 		o = s.taboption('ipv6', form.Value, 'ipv6_cmd', _('获取命令'),
-			_('仅限管理员配置：以系统权限在隔离句柄与 8 秒超时约束下执行，提取首个公网 IPv6 地址（最长 256 字符）。'));
+			_('仅限管理员配置：以系统权限在隔离句柄与 8 秒超时约束下执行，提取公网 IPv6 地址（最长 256 字符）。'));
 		o.optional = true;
 		o.modalonly = true;
 		o.maxlength = 256;
 		o.depends({ ipv6_enable: '1', ipv6_source: 'cmd' });
+
+		o = s.taboption('ipv6', form.Value, 'ipv6_match', _('匹配规则 (@序号 / 正则表达式)'),
+			_('留空默认使用第一个地址；@1、@2... 选择第 N 个候选地址；其他内容按正则表达式匹配地址（建议用 ^ 和 $ 锚定）。对网卡接口、URL 探测与自定义命令均生效。'));
+		o.optional = true;
+		o.placeholder = '@1 或 ^2408:';
+		o.modalonly = true;
+		o.depends('ipv6_enable', '1');
+
+		o = s.taboption('ipv6', form.DummyValue, '_ipv6_probe', _('候选地址 / 使用地址'));
+		o.modalonly = true;
+		o.depends('ipv6_enable', '1');
+		o.renderWidget = function(section_id) {
+			return renderIpProbeWidget(section_id, 6);
+		};
 
 		/* IPv4 Tab */
 		o = s.taboption('ipv4', form.Flag, 'ipv4_enable', _('启用 IPv4 (A 记录)'),
@@ -279,11 +552,25 @@ return view.extend({
 		o.depends({ ipv4_enable: '1', ipv4_source: 'url' });
 
 		o = s.taboption('ipv4', form.Value, 'ipv4_cmd', _('获取命令'),
-			_('仅限管理员配置：以系统权限在隔离句柄与 8 秒超时约束下执行，提取首个公网 IPv4 地址（最长 256 字符）。'));
+			_('仅限管理员配置：以系统权限在隔离句柄与 8 秒超时约束下执行，提取公网 IPv4 地址（最长 256 字符）。'));
 		o.optional = true;
 		o.modalonly = true;
 		o.maxlength = 256;
 		o.depends({ ipv4_enable: '1', ipv4_source: 'cmd' });
+
+		o = s.taboption('ipv4', form.Value, 'ipv4_match', _('匹配规则 (@序号 / 正则表达式)'),
+			_('留空默认使用第一个地址；@1、@2... 选择第 N 个候选地址；其他内容按正则表达式匹配地址（建议用 ^ 和 $ 锚定）。对网卡接口、URL 探测与自定义命令均生效。'));
+		o.optional = true;
+		o.placeholder = '@1 或 ^203\\.';
+		o.modalonly = true;
+		o.depends('ipv4_enable', '1');
+
+		o = s.taboption('ipv4', form.DummyValue, '_ipv4_probe', _('候选地址 / 使用地址'));
+		o.modalonly = true;
+		o.depends('ipv4_enable', '1');
+		o.renderWidget = function(section_id) {
+			return renderIpProbeWidget(section_id, 4);
+		};
 
 		o = s.option(form.DummyValue, '_ddns_live', _('状态'));
 		o.modalonly = false;
