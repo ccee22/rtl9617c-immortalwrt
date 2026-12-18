@@ -11,18 +11,54 @@ var callHardwareStatus = rpc.declare({
 	reject: true
 });
 
-function formatTemperature(hardware) {
-	if (hardware && hardware.temperature_error)
-		return _('Temperature read error');
+var callPonStatus = rpc.declare({
+	object: 'luci.rtl9617c-pon',
+	method: 'status',
+	expect: { '': {} },
+	reject: true
+});
 
-	if (!hardware || hardware.temperature_mC == null)
-		return _('Temperature unavailable');
+function s16(raw) {
+	var n = Number(raw);
+	return isFinite(n) && (n & 0x8000) ? n - 0x10000 : n;
+}
 
-	var tempMc = Number(hardware.temperature_mC);
-	if (!isFinite(tempMc))
-		return _('Temperature unavailable');
+function bosaName(bosa) {
+	if (!bosa)
+		return null;
+	if (bosa.identity) {
+		var text = String(bosa.identity).split('/').map(function(hex) {
+			return String.fromCharCode(parseInt(hex, 16));
+		}).join('');
+		if (/^[\x20-\x7e]{2,}$/.test(text))
+			return text;
+	}
+	return bosa.model ? String(bosa.model) : null;
+}
 
-	return (tempMc / 1000).toFixed(1) + '°C';
+function formatPonInfo(data) {
+	if (!data || typeof(data) !== 'object')
+		return '—';
+
+	var parts = [];
+	var bosa = bosaName(data.bosa);
+	if (bosa)
+		parts.push(bosa);
+
+	var t = data.transceiver || {};
+	if (t.temperature_raw != null && t.temperature_raw !== '') {
+		var temp = s16(t.temperature_raw);
+		if (isFinite(temp))
+			parts.push((temp / 256).toFixed(1) + '°C');
+	}
+
+	if (t.rx_power_raw != null && t.rx_power_raw !== '') {
+		var raw = Number(t.rx_power_raw);
+		if (isFinite(raw) && raw > 0)
+			parts.push((10 * Math.log10(raw * 0.1e-3)).toFixed(2) + ' dBm');
+	}
+
+	return parts.length ? parts.join(' · ') : '—';
 }
 
 if (systemInclude && !systemInclude.__rtl9617cPatched &&
@@ -36,14 +72,14 @@ if (systemInclude && !systemInclude.__rtl9617cPatched &&
 	systemInclude.load = function() {
 		return Promise.all([
 			origLoad.call(this),
-			callHardwareStatus().catch(function(error) {
-				return { temperature_error: (error && error.message) || 'RPC error' };
-			})
+			L.resolveDefault(callPonStatus(), null),
+			L.resolveDefault(callHardwareStatus(), null)
 		]).then(function(results) {
 			return {
 				__rtl9617cWrapper: true,
 				orig: results[0],
-				hardware: results[1]
+				pon: results[1],
+				hardware: results[2]
 			};
 		});
 	};
@@ -51,16 +87,13 @@ if (systemInclude && !systemInclude.__rtl9617cPatched &&
 	systemInclude.render = function(data) {
 		var wrapped = (data && data.__rtl9617cWrapper === true);
 		var origData = wrapped ? data.orig : data;
-		var hardware = wrapped ? data.hardware : null;
+		var pon = wrapped ? data.pon : null;
 		var table = origRender.call(this, origData);
 
 		if (table && typeof(table.querySelectorAll) === 'function') {
-			var tempLabel = _('Temperature');
-			var archLabel = _('Architecture');
 			var targetLabel = _('Target Platform');
 			var rows = table.querySelectorAll('tr, .tr');
 			var targetRow = null;
-			var hasTemp = false;
 
 			for (var i = 0; i < rows.length; i++) {
 				var cells = rows[i].querySelectorAll('td, .td');
@@ -68,22 +101,18 @@ if (systemInclude && !systemInclude.__rtl9617cPatched &&
 					continue;
 
 				var key = cells[0].textContent.trim();
-				var val = cells[1].textContent || '';
-
-				if (key === tempLabel || ((key === archLabel || key === targetLabel) && /°C/.test(val))) {
-					hasTemp = true;
+				if (key === targetLabel) {
+					targetRow = rows[i];
 					break;
 				}
-				if (key === targetLabel && !targetRow)
-					targetRow = rows[i];
 			}
 
-			if (!hasTemp && targetRow && targetRow.parentNode) {
-				var tempRow = E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td left', 'width': '33%' }, [ tempLabel ]),
-					E('td', { 'class': 'td left' }, [ formatTemperature(hardware) ])
+			if (targetRow && targetRow.parentNode) {
+				var ponRow = E('tr', { 'class': 'tr' }, [
+					E('td', { 'class': 'td left', 'width': '33%' }, [ 'PON' ]),
+					E('td', { 'class': 'td left' }, [ formatPonInfo(pon) ])
 				]);
-				targetRow.parentNode.insertBefore(tempRow, targetRow);
+				targetRow.parentNode.insertBefore(ponRow, targetRow);
 			}
 		}
 
