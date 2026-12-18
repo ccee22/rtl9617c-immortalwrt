@@ -15,6 +15,7 @@
 | **LuCI 主题** | 构建时拉取 `huladabang/luci-theme-maofan`（`luci-theme-maofan` + `luci-app-maofan` + `maofan-data` + `maofan-stun`），首次启动自动设为默认主题；不再内置 Smartisan / Argon 主题 |
 | **小挂件** | 内置 `luci-app-rtl9617c-status-temp`（概览温度行）、`luci-app-rtl9617c-client-stats`（DHCP 租约 IPv6 / 上下行速率 / 累计流量列），源码取自 `crysister/rtl9617c-toys` |
 | **Lumen 网关插件** | 内置 `luci-app-lumen` 1.2.1（纯 C 的 Lucky 替代：DDNS / SSL 证书 / 反向代理 / 端口转发 / 系统备份），源码取自 `xxosdev/luci-app-lumen` |
+| **Mesh 组网：zte-meshd** | 内置 `zte-meshd` + `luci-app-zte-mesh`（中文「Mesh 组网」LuCI：网络拓扑 / 无线与组网 / 节点管理 / 高级设置），源码取自 `coolsnowwolf/lede`，去掉了 `@TARGET_zte` 限制；rtw89 走 `mac80211-generic` 后端，功能未在 RTL9617C 上实测 |
 | **内核修正** | 补 `CONFIG_INPUT` / `CONFIG_INPUT_EVDEV`，reset / 指示灯 / WiFi 按键可用 |
 
 ### honk 预装细节

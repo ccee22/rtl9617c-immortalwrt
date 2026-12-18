@@ -102,6 +102,7 @@ env:
     luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2
     luci-app-rtl9617c-iptv-v2 luci-i18n-rtl9617c-iptv-v2-zh-cn
     luci-app-lumen
+    zte-meshd luci-app-zte-mesh
     kmod-gpio-button-hotplug zoneinfo-asia
   # 有则更好，缺了只告警（包名随上游变动，不阻塞出包）
   OPTIONAL_PKGS: >-
@@ -174,6 +175,9 @@ jobs:
           done
           chk "test -f package/luci-app-lumen/Makefile" \
               "package/luci-app-lumen（Lumen 网关插件，随本仓库内置）"
+          for d in zte-meshd luci-app-zte-mesh; do
+            chk "test -f package/${d}/Makefile" "package/${d}（Mesh 组网，随本仓库内置）"
+          done
 
           if [ "$fail" -ne 0 ]; then
             echo "::error::板级定义不完整，先修上面的缺失项再编译"
@@ -383,6 +387,13 @@ jobs:
                      -e 's|+FTTR_PLATFORM_FIBERHOME_AN4475_G2:ip-full ||g' "$FTTR_MK"
             fi
             ./scripts/feeds install -a
+            # host rust 1.96.1 的 ci-llvm 预编译包 404（bootstrap 报 failed to download llvm from ci），
+            # 改成下载失败即用源码树内 LLVM 自编，避免 pon-control 的 rust/host 依赖卡死整次构建
+            RUST_MK=feeds/packages/lang/rust/Makefile
+            if [ -f "$RUST_MK" ] && grep -q 'download-ci-llvm=true' "$RUST_MK"; then
+              sed -i 's/--set=llvm.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' "$RUST_MK"
+              echo "已关闭 rust host 的 ci-llvm 下载（改用源码树 LLVM）"
+            fi
           }
 
           ok=0
@@ -412,9 +423,9 @@ jobs:
             [ -f "package/$d/Makefile" ] \
               || { echo "::error::package/$d/Makefile 缺失（挂件没内置进仓库）"; ls -1 package | grep rtl9617c || true; exit 1; }
           done
-          for d in luci-app-lumen; do
+          for d in luci-app-lumen zte-meshd luci-app-zte-mesh; do
             [ -f "package/$d/Makefile" ] \
-              || { echo "::error::package/$d/Makefile 缺失（Lumen 插件没内置进仓库）"; exit 1; }
+              || { echo "::error::package/$d/Makefile 缺失（内置插件没进仓库）"; exit 1; }
           done
 
           # honk feed：本体和 LuCI 界面都必须在，否则固件里没有透明代理
@@ -719,6 +730,16 @@ jobs:
               || { echo "::error::镜像缺 Lumen 前端页面"; exit 1; }
             [ -L "$ROOT/usr/share/nftables.d/chain-pre/input/96-lumen.nft" ] \
               || { echo "::error::镜像缺 Lumen fw4 include 软链 96-lumen.nft"; exit 1; }
+            [ -x "$ROOT/usr/sbin/zte-meshd" ] \
+              || { echo "::error::镜像缺 zte-meshd 核心 /usr/sbin/zte-meshd"; exit 1; }
+            [ -x "$ROOT/usr/libexec/zte-mesh/zte-mesh-transport" ] \
+              || { echo "::error::镜像缺 zte-meshd 传输后端 zte-mesh-transport"; exit 1; }
+            [ -f "$ROOT/usr/share/zte-mesh/backends/mac80211-generic.uc" ] \
+              || { echo "::error::镜像缺 zte-meshd mac80211-generic 后端"; exit 1; }
+            [ -f "$ROOT/usr/share/luci/menu.d/luci-app-zte-mesh.json" ] \
+              || { echo "::error::镜像缺 luci-app-zte-mesh 菜单"; exit 1; }
+            [ -f "$ROOT/usr/share/rpcd/ucode/luci.zte_mesh" ] \
+              || { echo "::error::镜像缺 luci-app-zte-mesh rpcd 后端 luci.zte_mesh"; exit 1; }
             [ -f "$ROOT/etc/apk/repositories.d/distfeeds.list" ] \
               || echo "::warning::镜像缺 apk distfeeds.list，装包会失败"
             n_keys=$(ls "$ROOT"/etc/apk/keys/*.pem 2>/dev/null | wc -l)
