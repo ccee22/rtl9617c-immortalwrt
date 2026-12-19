@@ -115,7 +115,7 @@ env:
     luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2
     luci-app-rtl9617c-iptv-v2 luci-i18n-rtl9617c-iptv-v2-zh-cn
     luci-app-lumen
-    autocore
+    autocore kmod-tun
     kmod-gpio-button-hotplug zoneinfo-asia
   # 有则更好，缺了只告警（包名随上游变动，不阻塞出包）
   OPTIONAL_PKGS: >-
@@ -813,6 +813,8 @@ jobs:
               || { echo "::error::镜像缺 Lumen 前端页面"; exit 1; }
             [ -L "$ROOT/usr/share/nftables.d/chain-pre/input/96-lumen.nft" ] \
               || { echo "::error::镜像缺 Lumen fw4 include 软链 96-lumen.nft"; exit 1; }
+            ls "$ROOT"/lib/modules/*/tun.ko* >/dev/null 2>&1 \
+              || { echo "::error::镜像缺 tun.ko（kmod-tun 没编进去，EasyTier 起不来）"; exit 1; }
             grep -q 'ARMv8 A55' "$ROOT/sbin/cpuinfo" \
               || { echo "::error::镜像 /sbin/cpuinfo 未识别 ARMv8 A55"; exit 1; }
             [ -f "$ROOT/etc/apk/repositories.d/distfeeds.list" ] \
