@@ -15,6 +15,7 @@
 | **LuCI 主题** | 构建时自动拉取 `cheneylaw/luci-theme-lusion` 最新 main（`luci-theme-lusion`），首次启动自动设为默认主题；不再内置 MaoFan / Smartisan / Argon 主题 |
 | **小挂件** | 内置 `luci-app-rtl9617c-status-temp`（概览温度行）、`luci-app-rtl9617c-client-stats`（DHCP 租约 IPv6 / 上下行速率 / 累计流量列），源码取自 `crysister/rtl9617c-toys` |
 | **Lumen 网关插件** | 内置 `luci-app-lumen` 1.2.1（纯 C 的 Lucky 替代：DDNS / SSL 证书 / 反向代理 / 端口转发 / 系统备份），源码取自 `xxosdev/luci-app-lumen` |
+| **ZMesh Mesh 组网 / 无缝漫游** | 构建时自动拉取 `fxfall/zmesh` 最新 main，内置 `zmeshd`、`zmeshd-ir`、`zmesh-ctl`、`luci-app-zmesh`（LuCI「网络 → Mesh Network」）并预装中文翻译；纯 POSIX C11 + mac80211/nl80211，不依赖厂商 NPU |
 | **内核修正** | 补 `CONFIG_INPUT` / `CONFIG_INPUT_EVDEV`，reset / 指示灯 / WiFi 按键可用 |
 
 ### honk 预装细节
@@ -120,4 +121,5 @@ feeds.conf.default           feed 清单
 - [crysister/rtl9617c-immortalwrt](https://github.com/crysister/rtl9617c-immortalwrt)、[crysister/rtl9617c-packages](https://github.com/crysister/rtl9617c-packages)、[crysister/rtl9617c-toys](https://github.com/crysister/rtl9617c-toys)
 - [kenzok8/openwrt-honk](https://github.com/kenzok8/openwrt-honk)（honk / Doona）
 - [cheneylaw/luci-theme-lusion](https://github.com/cheneylaw/luci-theme-lusion)（Lusion 主题）
+- [fxfall/zmesh](https://github.com/fxfall/zmesh)（ZMesh Mesh 控制端 / 无缝漫游）
 - ImmortalWrt / OpenWrt 上游

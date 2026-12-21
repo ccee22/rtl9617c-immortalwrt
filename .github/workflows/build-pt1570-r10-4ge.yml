@@ -79,6 +79,8 @@ env:
   OUT_DIR: bin/targets/rtl9617c/generic
   # Lusion 主题：每次编译自动拉取上游默认分支最新代码
   LUSION_REPO: cheneylaw/luci-theme-lusion
+  # ZMesh：每次编译自动拉取上游最新 main
+  ZMESH_REPO: fxfall/zmesh
   # honk（eBPF 透明代理）预装：本体 + LuCI + 运行期依赖，全部写进固件并逐项断言。
   # 依赖照 honk / luci-app-honk 的 DEPENDS 逐条展开；kmod 必须与内核同 ABI
   # 一起编，官方源的 kmod 和自编内核版本对不上，装不上。
@@ -100,6 +102,7 @@ env:
     luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2
     luci-app-rtl9617c-iptv-v2 luci-i18n-rtl9617c-iptv-v2-zh-cn
     luci-app-lumen
+    zmeshd zmeshd-ir zmesh-ctl luci-app-zmesh luci-i18n-zmesh-zh-cn
     autocore kmod-tun
     kmod-gpio-button-hotplug zoneinfo-asia
   # 有则更好，缺了只告警（包名随上游变动，不阻塞出包）
@@ -347,6 +350,22 @@ jobs:
           mkdir -p package/luci-theme-lusion
           cp -a /tmp/lusion-src/Makefile /tmp/lusion-src/htdocs /tmp/lusion-src/root /tmp/lusion-src/ucode /tmp/lusion-src/LICENSE /tmp/lusion-src/NOTICE package/luci-theme-lusion/
           ls -d package/luci-theme-lusion
+
+      # ---- ZMesh：每次编译自动拉取上游最新 main，拷进 package/ 后参与 defconfig ----
+      - name: 拉取最新 ZMesh 并放入 package/
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR"
+          rm -rf /tmp/zmesh-src package/zmesh package/luci-app-zmesh
+          git clone -q --depth 1 "https://github.com/${ZMESH_REPO}.git" /tmp/zmesh-src
+          echo "ZMesh HEAD: $(git -C /tmp/zmesh-src rev-parse HEAD)"
+          for d in zmesh luci-app-zmesh; do
+            [ -f "/tmp/zmesh-src/$d/Makefile" ] \
+              || { echo "::error::${ZMESH_REPO} 缺少 $d/Makefile"; exit 1; }
+            cp -a "/tmp/zmesh-src/$d" "package/$d"
+          done
+          echo "ZMesh version: $(awk -F':=' '/^PKG_VERSION:=/ {gsub(/[ \t]/,"",$2); print $2; exit}' package/zmesh/Makefile)"
+          ls -d package/zmesh package/luci-app-zmesh
 
       # ---- feeds：沿用原 workflow 的全部踩坑修补 ----
       - name: feeds update / install
@@ -696,6 +715,22 @@ jobs:
               || { echo "::error::镜像缺 luci-theme-lusion ACL"; exit 1; }
             grep -q '/luci-static/lusion' "$ROOT/etc/uci-defaults/96-rtl9617c-default-theme" \
               || { echo "::error::镜像默认主题脚本 96-rtl9617c-default-theme 未指向 Lusion"; exit 1; }
+            [ -x "$ROOT/usr/sbin/zmeshd" ] \
+              || { echo "::error::镜像缺 ZMesh 核心 /usr/sbin/zmeshd"; exit 1; }
+            [ -x "$ROOT/usr/bin/zmesh-ctl" ] \
+              || { echo "::error::镜像缺 ZMesh 命令行 /usr/bin/zmesh-ctl"; exit 1; }
+            [ -f "$ROOT/usr/lib/libzmeshd_ir.so" ] \
+              || { echo "::error::镜像缺 ZMesh 协议翻译库 libzmeshd_ir.so"; exit 1; }
+            [ -f "$ROOT/usr/libexec/zmesh/sync-local-wifi" ] \
+              || { echo "::error::镜像缺 ZMesh 本机 Wi-Fi 同步脚本 sync-local-wifi"; exit 1; }
+            [ -f "$ROOT/etc/init.d/zmeshd" ] \
+              || { echo "::error::镜像缺 ZMesh 启动脚本 /etc/init.d/zmeshd"; exit 1; }
+            [ -x "$ROOT/usr/sbin/bridge" ] \
+              || { echo "::error::镜像缺 ip-bridge 的 /usr/sbin/bridge（zmeshd 清 FDB 需要）"; exit 1; }
+            [ -f "$ROOT/usr/share/luci/menu.d/luci-app-zmesh.json" ] \
+              || { echo "::error::镜像缺 luci-app-zmesh 菜单"; exit 1; }
+            [ -f "$ROOT/usr/share/rpcd/ucode/luci.zmesh" ] \
+              || { echo "::error::镜像缺 luci-app-zmesh rpcd 后端 luci.zmesh"; exit 1; }
             [ -x "$ROOT/usr/sbin/lumend" ] \
               || { echo "::error::镜像缺 Lumen 核心 /usr/sbin/lumend"; exit 1; }
             [ -x "$ROOT/usr/libexec/lumen/lumen-ctl" ] \
