@@ -12,7 +12,7 @@
 | 项目 | 说明 |
 | --- | --- |
 | **透明代理：honk** | 预装 `honk` + `luci-app-honk`（eBPF / CO-RE，含 Doona 面板），内核开 `CONFIG_DEBUG_INFO_BTF`；不再为 nikki / mihomo 补依赖 |
-| **LuCI 主题** | 构建时拉取 `huladabang/luci-theme-maofan`（`luci-theme-maofan` + `luci-app-maofan` + `maofan-data` + `maofan-stun`），首次启动自动设为默认主题；不再内置 Smartisan / Argon 主题 |
+| **LuCI 主题** | 构建时自动拉取 `cheneylaw/luci-theme-lusion` 最新 main（`luci-theme-lusion`），首次启动自动设为默认主题；不再内置 MaoFan / Smartisan / Argon 主题 |
 | **小挂件** | 内置 `luci-app-rtl9617c-status-temp`（概览温度行）、`luci-app-rtl9617c-client-stats`（DHCP 租约 IPv6 / 上下行速率 / 累计流量列），源码取自 `crysister/rtl9617c-toys` |
 | **Lumen 网关插件** | 内置 `luci-app-lumen` 1.2.1（纯 C 的 Lucky 替代：DDNS / SSL 证书 / 反向代理 / 端口转发 / 系统备份），源码取自 `xxosdev/luci-app-lumen` |
 | **内核修正** | 补 `CONFIG_INPUT` / `CONFIG_INPUT_EVDEV`，reset / 指示灯 / WiFi 按键可用 |
@@ -27,12 +27,11 @@
 - 首次使用：LuCI「服务 → Honk」→ 保存引导选项（LAN / 端口 9527）→ 创建管理员 → 运行系统检查 → 启动
 - 版本由 feed 内 Makefile 固定的 Release tag 与 SHA256 决定，不需要 Rust / Zig / Node 工具链
 
-### MaoFan 主题
+### Lusion 主题
 
-- 上游：`https://github.com/huladabang/luci-theme-maofan`（包位于仓库 `packages/` 子目录）
-- workflow 在编译前克隆并拷入 `package/`：`luci-theme-maofan`、`luci-app-maofan`、`maofan-data`、`maofan-stun`，全部写入 `REQUIRED_PKGS` 硬断言
-- 默认主题由 `target/linux/rtl9617c/base-files/etc/uci-defaults/96-rtl9617c-default-theme` 在首次启动时切到 `/luci-static/maofan`
-- 升级：修改 workflow 里的 `MAOFAN_REF` 为上游新 commit（留空则回退 main HEAD）
+- 上游：`https://github.com/cheneylaw/luci-theme-lusion`
+- workflow 每次编译前深克隆（`--depth 1`）上游默认分支最新代码，拷入 `package/luci-theme-lusion` 参与编译，日志里会打印拉到的 commit 和版本号
+- 默认主题由主题自带的 `85_luci-theme-lusion` 和 `target/linux/rtl9617c/base-files/etc/uci-defaults/96-rtl9617c-default-theme` 切到 `/luci-static/lusion`
 - 切回其它主题：LuCI → 系统 → 系统 → 语言和界面 → 设计，或
   `uci set luci.main.mediaurlbase='/luci-static/bootstrap' && uci commit luci`
 
@@ -120,5 +119,5 @@ feeds.conf.default           feed 清单
 
 - [crysister/rtl9617c-immortalwrt](https://github.com/crysister/rtl9617c-immortalwrt)、[crysister/rtl9617c-packages](https://github.com/crysister/rtl9617c-packages)、[crysister/rtl9617c-toys](https://github.com/crysister/rtl9617c-toys)
 - [kenzok8/openwrt-honk](https://github.com/kenzok8/openwrt-honk)（honk / Doona）
-- [huladabang/luci-theme-maofan](https://github.com/huladabang/luci-theme-maofan)（Maofan 主题）
+- [cheneylaw/luci-theme-lusion](https://github.com/cheneylaw/luci-theme-lusion)（Lusion 主题）
 - ImmortalWrt / OpenWrt 上游
