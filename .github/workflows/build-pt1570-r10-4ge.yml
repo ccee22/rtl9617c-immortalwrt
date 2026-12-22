@@ -347,6 +347,16 @@ jobs:
             || { echo "::error::${LUSION_REPO} 缺少根目录 Makefile"; exit 1; }
           echo "Lusion HEAD: $(git -C /tmp/lusion-src rev-parse HEAD)"
           echo "Lusion version: $(awk -F':=' '/^PKG_VERSION:=/ {gsub(/[ 	]/,"",$2); print $2; exit}' /tmp/lusion-src/Makefile)"
+          # apk 版本号不接受 PKG_VERSION 末尾的 -rN（如 0.1.8-r2）：拆成 PKG_VERSION + PKG_RELEASE
+          LUSION_V=$(sed -n 's/^PKG_VERSION:=//p' /tmp/lusion-src/Makefile | head -1)
+          case "$LUSION_V" in
+            *-r[0-9]*)
+              LUSION_VER="${LUSION_V%-r*}"
+              LUSION_REL="${LUSION_V##*-r}"
+              sed -i -E "s/^PKG_VERSION:=.*/PKG_VERSION:=${LUSION_VER}/; s/^PKG_RELEASE:=.*/PKG_RELEASE:=${LUSION_REL}/" /tmp/lusion-src/Makefile
+              ;;
+          esac
+          grep -E '^PKG_(NAME|VERSION|RELEASE):=' /tmp/lusion-src/Makefile
           mkdir -p package/luci-theme-lusion
           cp -a /tmp/lusion-src/Makefile /tmp/lusion-src/htdocs /tmp/lusion-src/root /tmp/lusion-src/ucode /tmp/lusion-src/LICENSE /tmp/lusion-src/NOTICE package/luci-theme-lusion/
           ls -d package/luci-theme-lusion
