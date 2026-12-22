@@ -4,7 +4,7 @@ LUCI_TITLE:=RTL9617C PON info row for LuCI Status Overview
 LUCI_DESCRIPTION:=LuCI Status Overview enhancement that inserts a PON row \
   (BOSA model, optical temperature, RX optical power) via the \
   luci.rtl9617c-pon ubus object. Zero feeds/luci patching.
-LUCI_DEPENDS:=@TARGET_rtl9617c +luci-mod-status +luci-app-rtl9617c-pon
+LUCI_DEPENDS:=@(TARGET_taurus||TARGET_rtl9617c) +luci-mod-status +luci-app-rtl9617c-pon
 LUCI_PKGARCH:=all
 PKG_VERSION:=1.0.0
 PKG_RELEASE:=1
