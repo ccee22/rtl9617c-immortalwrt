@@ -35,7 +35,7 @@
 
 - 上游：`https://github.com/cheneylaw/luci-theme-lusion`
 - 每次编译前 `git clone --depth 1` 拉取默认分支最新代码，拷入 `package/luci-theme-lusion`，构建日志会打印拉到的 commit 与版本号
-- 默认主题由主题自带 `85_luci-theme-lusion` 和 `target/linux/rtl9617c/base-files/etc/uci-defaults/96-rtl9617c-default-theme` 切到 `/luci-static/lusion`
+- 默认主题由主题自带 `85_luci-theme-lusion` 和 `target/linux/taurus/base-files/etc/uci-defaults/96-rtl9617c-default-theme` 切到 `/luci-static/lusion`
 - 切回其它主题：LuCI → 系统 → 系统 → 语言和界面 → 设计，或
   `uci set luci.main.mediaurlbase='/luci-static/bootstrap' && uci commit luci`
 
@@ -135,7 +135,7 @@ package/luci-app-lumen/            内置 Lumen 网关插件（xxosdev，1.2.1-r
 package/luci-app-rtl9617c-status-temp/  状态概览 PON 行
 package/luci-app-rtl9617c-client-stats/ 客户端统计列
 package/emortal/autocore/          CPU 架构/频率/温度显示修正
-target/linux/rtl9617c/             板级定义、DTS、内核 config、base-files
+target/linux/taurus/             板级定义、DTS、内核 config、base-files
   base-files/etc/uci-defaults/     首次启动脚本（默认 Lusion 主题等）
 feeds.conf.default                 feed 清单
 ```
