@@ -91,8 +91,6 @@ env:
   SOURCE_REPO: ccee22/rtl9617c-immortalwrt
   BUILD_DIR: /mnt/build_wrt
   OUT_DIR: bin/targets/taurus/generic
-  # Lusion 主题：每次编译自动拉取上游默认分支最新代码
-  LUSION_REPO: cheneylaw/luci-theme-lusion
   # ZMesh：每次编译自动拉取上游最新 main
   ZMESH_REPO: fxfall/zmesh
   # honk（eBPF 透明代理）预装：本体 + LuCI + 运行期依赖，全部写进固件并逐项断言。
@@ -108,7 +106,7 @@ env:
   # 就是 dnsmasq-full，与 dnsmasq(nodhcpv6) 同变体组、PROVIDES 相同互相顶
   REQUIRED_PKGS: >-
     luci luci-app-firewall uhttpd uhttpd-mod-ubus firewall4 dnsmasq-full tc-tiny
-    luci-theme-lusion
+    luci-theme-argon
     luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn
     luci-app-rtl9617c-status-temp
     luci-app-rtl9617c-client-stats
@@ -203,8 +201,6 @@ jobs:
           for f in packages luci routing rtl9617c honk; do
             chk "grep -qE '^src-git[[:space:]]+${f}[[:space:]]' feeds.conf.default" "feed: ${f}"
           done
-          chk "grep -q '/luci-static/lusion' target/linux/${TARGET}/base-files/etc/uci-defaults/96-rtl9617c-default-theme" \
-              "96-rtl9617c-default-theme 默认主题指向 Lusion"
           for d in luci-app-rtl9617c-status-temp luci-app-rtl9617c-client-stats; do
             chk "test -f package/${d}/Makefile" "package/${d}（toys 挂件，随本仓库内置）"
           done
@@ -396,31 +392,6 @@ jobs:
           add 'CONFIG_INPUT=y'
           add 'CONFIG_INPUT_EVDEV=y'
           echo "内核 INPUT 已确认（gpio-button-hotplug 的前置条件）"
-
-      # ---- Lusion 主题：每次编译自动拉取上游最新 main，拷进 package/ 后参与 defconfig ----
-      - name: 拉取最新 Lusion 主题并放入 package/
-        run: |
-          set -euo pipefail
-          cd "$BUILD_DIR"
-          rm -rf /tmp/lusion-src package/luci-theme-lusion
-          git clone -q --depth 1 "https://github.com/${LUSION_REPO}.git" /tmp/lusion-src
-          [ -f /tmp/lusion-src/Makefile ] \
-            || { echo "::error::${LUSION_REPO} 缺少根目录 Makefile"; exit 1; }
-          echo "Lusion HEAD: $(git -C /tmp/lusion-src rev-parse HEAD)"
-          echo "Lusion version: $(awk -F':=' '/^PKG_VERSION:=/ {gsub(/[ 	]/,"",$2); print $2; exit}' /tmp/lusion-src/Makefile)"
-          # apk 版本号不接受 PKG_VERSION 末尾的 -rN（如 0.1.8-r2）：拆成 PKG_VERSION + PKG_RELEASE
-          LUSION_V=$(sed -n 's/^PKG_VERSION:=//p' /tmp/lusion-src/Makefile | head -1)
-          case "$LUSION_V" in
-            *-r[0-9]*)
-              LUSION_VER="${LUSION_V%-r*}"
-              LUSION_REL="${LUSION_V##*-r}"
-              sed -i -E "s/^PKG_VERSION:=.*/PKG_VERSION:=${LUSION_VER}/; s/^PKG_RELEASE:=.*/PKG_RELEASE:=${LUSION_REL}/" /tmp/lusion-src/Makefile
-              ;;
-          esac
-          grep -E '^PKG_(NAME|VERSION|RELEASE):=' /tmp/lusion-src/Makefile
-          mkdir -p package/luci-theme-lusion
-          cp -a /tmp/lusion-src/Makefile /tmp/lusion-src/htdocs /tmp/lusion-src/root /tmp/lusion-src/ucode /tmp/lusion-src/LICENSE /tmp/lusion-src/NOTICE package/luci-theme-lusion/
-          ls -d package/luci-theme-lusion
 
       # ---- ZMesh：每次编译自动拉取上游最新 main，拷进 package/ 后参与 defconfig ----
       - name: 拉取最新 ZMesh 并放入 package/
@@ -804,20 +775,8 @@ jobs:
             done
             [ -d "$ROOT/www/luci-static" ] \
               || { echo "::error::镜像没有 LuCI 前端"; exit 1; }
-            [ -f "$ROOT/www/luci-static/lusion/lusion.css" ] \
-              || { echo "::error::镜像缺 Lusion 主题前端 /www/luci-static/lusion/lusion.css"; exit 1; }
-            [ -f "$ROOT/www/luci-static/resources/menu-lusion.js" ] \
-              || { echo "::error::镜像缺 Lusion 菜单 menu-lusion.js"; exit 1; }
-            [ -f "$ROOT/usr/share/ucode/luci/template/themes/lusion/header.ut" ] \
-              || { echo "::error::镜像缺 Lusion 主题模板 themes/lusion"; exit 1; }
-            [ -x "$ROOT/usr/libexec/lusion-pon" ] \
-              || { echo "::error::镜像缺 /usr/libexec/lusion-pon"; exit 1; }
-            [ -f "$ROOT/usr/share/luci/menu.d/luci-theme-lusion.json" ] \
-              || { echo "::error::镜像缺 luci-theme-lusion 菜单"; exit 1; }
-            [ -f "$ROOT/usr/share/rpcd/acl.d/luci-theme-lusion.json" ] \
-              || { echo "::error::镜像缺 luci-theme-lusion ACL"; exit 1; }
-            grep -q '/luci-static/lusion' "$ROOT/etc/uci-defaults/96-rtl9617c-default-theme" \
-              || { echo "::error::镜像默认主题脚本 96-rtl9617c-default-theme 未指向 Lusion"; exit 1; }
+            [ -d "$ROOT/www/luci-static/argon" ] \
+              || { echo "::error::镜像缺 Argon 默认主题前端 /www/luci-static/argon"; exit 1; }
             [ -x "$ROOT/usr/sbin/zmeshd" ] \
               || { echo "::error::镜像缺 ZMesh 核心 /usr/sbin/zmeshd"; exit 1; }
             [ -x "$ROOT/usr/bin/zmesh-ctl" ] \

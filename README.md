@@ -12,7 +12,7 @@
 | 项目 | 说明 |
 | --- | --- |
 | **透明代理：honk** | 预装 `honk` + `luci-app-honk`（eBPF / CO-RE，含 Doona 面板），内核开启 `CONFIG_DEBUG_INFO_BTF`；不再为 nikki / mihomo 补依赖 |
-| **LuCI 主题：Lusion** | 每次编译自动拉取 `cheneylaw/luci-theme-lusion` 最新 `main`，内置 `luci-theme-lusion`，首次启动自动设为默认主题；不再内置 MaoFan / Smartisan / Argon |
+| **LuCI 主题** | 使用上游默认主题 **Argon**（`luci-theme-argon`），不再额外拉取 Lusion / MaoFan / Smartisan |
 | **ZMesh Mesh 组网 / 无缝漫游** | 每次编译自动拉取 `fxfall/zmesh` 最新 `main`，内置 `zmeshd`、`zmeshd-ir`、`zmesh-ctl`、`luci-app-zmesh`、`luci-i18n-zmesh-zh-cn`；纯 POSIX C11 + mac80211/nl80211，不依赖厂商 NPU |
 | **Lumen 网关插件** | 内置 `luci-app-lumen` 1.2.1-r9（DDNS / SSL 证书 / 反向代理 / 端口转发 / 系统备份），源码取自 `xxosdev/luci-app-lumen` |
 | **状态页增强** | `luci-app-rtl9617c-status-temp`：状态概览新增 `PON` 行，显示 BOSA 型号 · 光模块温度 · 收光功率；`luci-app-rtl9617c-client-stats`：DHCP 租约补充 IPv6 / 上下行速率 / 累计流量 |
@@ -31,13 +31,11 @@
 - 首次使用：LuCI「服务 → Honk」→ 保存引导选项（LAN / 端口 9527）→ 创建管理员 → 运行系统检查 → 启动
 - 版本由 feed 内 Makefile 固定的 Release tag 与 SHA256 决定，不需要 Rust / Zig / Node 工具链
 
-### Lusion 主题
+### LuCI 主题
 
-- 上游：`https://github.com/cheneylaw/luci-theme-lusion`
-- 每次编译前 `git clone --depth 1` 拉取默认分支最新代码，拷入 `package/luci-theme-lusion`，构建日志会打印拉到的 commit 与版本号
-- 默认主题由主题自带 `85_luci-theme-lusion` 和 `target/linux/taurus/base-files/etc/uci-defaults/96-rtl9617c-default-theme` 切到 `/luci-static/lusion`
-- 切回其它主题：LuCI → 系统 → 系统 → 语言和界面 → 设计，或
-  `uci set luci.main.mediaurlbase='/luci-static/bootstrap' && uci commit luci`
+- 使用 ImmortalWrt 默认的 **Argon** 主题（`luci-theme-argon`）
+- 切换主题：LuCI → 系统 → 系统 → 语言和界面 → 设计，或
+  `uci set luci.main.mediaurlbase='/luci-static/argon' && uci commit luci`
 
 ### ZMesh（Mesh 组网 / 无缝漫游）
 
@@ -98,9 +96,9 @@ zmesh-ctl sync "MyHomeWiFi"
 - `extra_packages`：额外编进固件的包，空格分隔，如 `iperf3 htop`
 - `create_release` / `release_tag`：编译成功后发布 GitHub Release（注意：`workflow_dispatch` API 未传 `create_release` 时默认 `false`，只上传 Actions artifact）
 
-流程要点：预检（板级定义 / DTS / feeds / 默认主题脚本）→ 安装依赖 → 拉源码 → 补内核 INPUT → 拉取最新 Lusion 主题与 ZMesh → feeds update/install（含子模块）→ 生成 `.config` 并逐项断言 → `make download` → 编译 → 产物与 rootfs 抽查 → 上传 artifact / 发布 Release。
+流程要点：预检（板级定义 / DTS / feeds / Argon 主题）→ 安装依赖 → 拉源码 → 补内核 INPUT → 拉取最新 ZMesh → feeds update/install（含子模块）→ 生成 `.config` 并逐项断言 → `make download` → 编译 → 产物与 rootfs 抽查 → 上传 artifact / 发布 Release。
 
-产物校验包括：FIT 头 `d00dfeed`、镜像大小、板型注册、LuCI 前端、apk 公钥、rtw89 固件、honk 核心与内核 BTF、Lusion 主题文件、ZMesh 核心与菜单、Lumen、PON 行、`ARMv8 A55` 架构脚本、`tun.ko` 等。
+产物校验包括：FIT 头 `d00dfeed`、镜像大小、板型注册、LuCI 前端、apk 公钥、rtw89 固件、honk 核心与内核 BTF、Argon 主题前端、ZMesh 核心与菜单、Lumen、PON 行、`ARMv8 A55` 架构脚本、`tun.ko` 等。
 
 ## 本地编译
 
@@ -125,7 +123,7 @@ make -j$(nproc)
 1. 先在原厂 U-Boot Web Failsafe / 后台备份 factory 分区
 2. 确认机型：`cat /tmp/sysinfo/board_name` 应与固件 `compatible` 一致（如 `youhua,pt1570-r10-4ge`）
 3. TYFZA1 的 FPGA 与 ASIC、2.5G 与 4GE 是不同硬件，刷错无法启动
-4. 刷入 `sysupgrade.itb`，重启后按上文初始化 honk / Lusion / ZMesh
+4. 刷入 `sysupgrade.itb`，重启后按上文初始化 honk / ZMesh
 
 ## 目录速查
 
@@ -136,24 +134,23 @@ package/luci-app-rtl9617c-status-temp/  状态概览 PON 行
 package/luci-app-rtl9617c-client-stats/ 客户端统计列
 package/emortal/autocore/          CPU 架构/频率/温度显示修正
 target/linux/taurus/             板级定义、DTS、内核 config、base-files
-  base-files/etc/uci-defaults/     首次启动脚本（默认 Lusion 主题等）
+  base-files/etc/uci-defaults/     首次启动脚本（默认主题等）
 feeds.conf.default                 feed 清单
 ```
 
-> Lusion 主题和 ZMesh 不在仓库里落盘，由 workflow 在每次编译前自动从上游最新 main 拉取后放入 `package/`。
+> ZMesh 不在仓库里落盘，由 workflow 在每次编译前自动从上游最新 main 拉取后放入 `package/`。
 
 ## 说明与限制
 
 - 云编译产物未做实机逐项验证，改动分支建议先用 `test_only` 校验再正式编，刷机前做好备份
-- 构建需要访问 GitHub 拉取 Lusion / ZMesh 源码、honk Release 与子模块
+- 构建需要访问 GitHub 拉取 ZMesh 源码、honk Release 与子模块
 - 本仓库只做板级适配与打包，内核驱动、PON / PE 等核心功能来自上游 `crysister` 系列仓库
-- ZMesh 在 rtw89 上的实际组网/漫游效果、Lusion 主题显示效果需实机验证
+- ZMesh 在 rtw89 上的实际组网/漫游效果需实机验证
 
 ## 致谢
 
 - [crysister/rtl9617c-immortalwrt](https://github.com/crysister/rtl9617c-immortalwrt)、[crysister/rtl9617c-packages](https://github.com/crysister/rtl9617c-packages)、[crysister/rtl9617c-toys](https://github.com/crysister/rtl9617c-toys)
 - [kenzok8/openwrt-honk](https://github.com/kenzok8/openwrt-honk)（honk / Doona）
-- [cheneylaw/luci-theme-lusion](https://github.com/cheneylaw/luci-theme-lusion)（Lusion 主题）
 - [fxfall/zmesh](https://github.com/fxfall/zmesh)（ZMesh Mesh 控制端 / 无缝漫游）
 - [xxosdev/luci-app-lumen](https://github.com/xxosdev/luci-app-lumen)（Lumen）
 - ImmortalWrt / OpenWrt 上游
